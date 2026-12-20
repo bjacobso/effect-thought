@@ -1,0 +1,83 @@
+# effect-thought
+
+Effect-native meta-agent harness for **quick thought capture -> triage -> threads/orbs -> Rex playbooks -> custom prompt-input TUIs**.
+
+Inspired by the **Amp Orbs** model (isolated execution environments + persistent threads + triage + autonomous agents), abstracted into composable [Effect 4](https://effect.website/) services that run locally with [Rex](https://www.superlogical.com/rex/docs), git worktrees, remote Rex hosts, or any pluggable agent CLI (`claude`, `codex`, `amp`, `opencode`, or custom).
+
+## Core Concepts
+
+| Module | Role |
+| --- | --- |
+| `Thought` | Parses raw prompt input into structured thoughts with `/commands`, `@mentions`, `#tags`, and attachments. |
+| `Orb` | Isolated workspace abstraction (`local`, `worktree`, `rex-host`, `sandbox`, or custom `OrbProvider` layer). |
+| `Thread` | Persistent work unit (`T-...`) tracking events, orb state, active playbook/agent, and live Rex coordinates (`memory` & `jsonFile` stores). |
+| `Triage` | Pluggable `Triager` service (`heuristic`, external CLI `command`, custom LLM `custom`, `chain`, `withConfidenceFloor`) returning `RouteToThread`, `StartNewThread`, `ForkThread`, `RunPlaybook`, `Clarify`, or `Defer`. |
+| `Playbook` | Typed "then does xyz" workflows (`openLayout`, `launchAgent`, `sendToBlock`, `focusBlock`, `runShell`, `effectStep`) plus presets (`agentWorkspace`, `debugTriage`, `quickAsk`). |
+| `Agent` | Pluggable coding agent specs (`claude`, `codex`, `amp`, `opencode`, `shell`, `custom`) with resume rules & prompt delivery modes. |
+| `RexLayout` | Typed layout DSL compiling to `rex.layout.*` Lua and Rex control API JSON. |
+| `RexConfig` | Typed `init.lua` compiler for keybindings, modes, hosts, resume rules, custom actions, `rex.session.new_layer` floating launchers, and `rex.ui.input`/`rex.ui.pick`. |
+| `Rex` | Effect `Rex` service (`Rex.cli` for live `rex` CLI/API/event streams + `Rex.memory` full simulator for tests). |
+| `Harness` | Ties triage, threads, orbs, playbooks, and Rex config compilation into one composable `Harness` service. |
+| `Tui` | Zero-dependency Effect-native MVU prompt-input TUI builder with live triage preview, `/@/#` autocomplete, clarification picker, custom widgets/keys, raw TTY renderer (`Tui.terminal`), test driver (`Tui.memory`), and native Rex palette bridge (`Tui.toRexNativeConfig`). |
+
+## Quick Start
+
+```ts
+import { Effect, Layer } from "effect";
+import {
+  Agent,
+  Harness,
+  Orb,
+  Playbook,
+  Rex,
+  RexConfig,
+  Thread,
+  Triage,
+  Tui,
+} from "effect-thought";
+
+const program = Effect.gen(function* () {
+  const harness = yield* Harness.make({
+    name: "My Meta Harness",
+    playbooks: [
+      Playbook.presets.agentWorkspace({ id: "feature-orb", agent: Agent.claude }),
+      Playbook.presets.debugTriage({ id: "debug-triage", agent: Agent.codex }),
+      Playbook.presets.quickAsk({ id: "quick-ask", agent: Agent.amp }),
+    ],
+    cliCommand: ["my-thought-cli"],
+    launcher: { key: "cmd+shift+space", presentation: "floating" },
+  });
+
+  // Compile a ready-to-use ~/.config/rex/init.lua
+  const lua = RexConfig.compile(harness.compileRexConfig());
+  console.log(lua);
+
+  // Open your custom prompt-input TUI
+  const prompt = Tui.definePrompt({
+    title: "Quick Thought",
+    placeholder: "Start a thought... (/playbook, @thread, #tag)",
+    showLivePreview: true,
+  });
+
+  return yield* Tui.run(harness, prompt);
+});
+
+const LiveLayer = Layer.mergeAll(
+  Triage.heuristic(),
+  Thread.jsonFile(".thought/threads.json"),
+  Orb.worktree(),
+  Rex.cli(),
+  Tui.terminal,
+);
+
+await Effect.runPromise(program.pipe(Effect.provide(LiveLayer)));
+```
+
+## Try the Runnable Example
+
+```bash
+pnpm build
+pnpm demo:lua   # Print the generated Rex init.lua configuration
+pnpm demo:dry   # Run a one-shot thought triage & playbook execution
+pnpm demo       # Launch the interactive custom prompt-input TUI
+```

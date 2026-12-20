@@ -1,0 +1,117 @@
+{
+  "name": "effect-thought",
+  "version": "0.1.0",
+  "description": "Effect-native meta-agent harness for quick thought capture, triage, threads/orbs, Rex playbooks, and custom prompt-input TUIs",
+  "keywords": [
+    "agent",
+    "effect",
+    "harness",
+    "orb",
+    "playbook",
+    "rex",
+    "triage",
+    "tui",
+    "typescript"
+  ],
+  "homepage": "https://github.com/bjacobso/effect-thought#readme",
+  "bugs": {
+    "url": "https://github.com/bjacobso/effect-thought/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bjacobso/effect-thought.git"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./Agent": {
+      "types": "./dist/Agent.d.ts",
+      "import": "./dist/Agent.js"
+    },
+    "./Errors": {
+      "types": "./dist/Errors.d.ts",
+      "import": "./dist/Errors.js"
+    },
+    "./Harness": {
+      "types": "./dist/Harness.d.ts",
+      "import": "./dist/Harness.js"
+    },
+    "./Orb": {
+      "types": "./dist/Orb.d.ts",
+      "import": "./dist/Orb.js"
+    },
+    "./Playbook": {
+      "types": "./dist/Playbook.d.ts",
+      "import": "./dist/Playbook.js"
+    },
+    "./Rex": {
+      "types": "./dist/Rex.d.ts",
+      "import": "./dist/Rex.js"
+    },
+    "./RexConfig": {
+      "types": "./dist/RexConfig.d.ts",
+      "import": "./dist/RexConfig.js"
+    },
+    "./RexLayout": {
+      "types": "./dist/RexLayout.d.ts",
+      "import": "./dist/RexLayout.js"
+    },
+    "./Thought": {
+      "types": "./dist/Thought.d.ts",
+      "import": "./dist/Thought.js"
+    },
+    "./Thread": {
+      "types": "./dist/Thread.d.ts",
+      "import": "./dist/Thread.js"
+    },
+    "./Triage": {
+      "types": "./dist/Triage.d.ts",
+      "import": "./dist/Triage.js"
+    },
+    "./Tui": {
+      "types": "./dist/Tui.d.ts",
+      "import": "./dist/Tui.js"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "format": "oxfmt --write src test examples package.json tsconfig.json tsconfig.build.json tsdown.config.ts turbo.json .oxlintrc.json .oxfmtrc.json",
+    "format:check": "oxfmt --check src test examples package.json tsconfig.json tsconfig.build.json tsdown.config.ts turbo.json .oxlintrc.json .oxfmtrc.json",
+    "lint": "oxlint --deny-warnings src test examples",
+    "lint:fix": "pnpm lint --fix",
+    "check": "turbo run typecheck lint format:check test",
+    "demo": "pnpm build && node examples/thought-harness/cli.mjs",
+    "demo:lua": "pnpm build && node examples/thought-harness/cli.mjs --print-lua",
+    "demo:dry": "pnpm build && node examples/thought-harness/cli.mjs --submit \"fix the flaky oauth login redirect #auth\""
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "effect": "4.2.0",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "rolldown": "^1.4.0",
+    "tsdown": "0.23.8",
+    "turbo": "2.11.13",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "packageManager": "pnpm@10.20.0"
+}
