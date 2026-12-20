@@ -53,6 +53,20 @@ export class TuiError extends Data.TaggedError("TuiError")<{
   readonly cause?: unknown;
 }> {}
 
+export class FormaError extends Data.TaggedError("FormaError")<{
+  readonly message: string;
+  readonly file?: string;
+  readonly diagnostics?: readonly {
+    readonly severity: "error" | "warning";
+    readonly code: string;
+    readonly message: string;
+    readonly file: string;
+    readonly line: number;
+    readonly column: number;
+  }[];
+  readonly cause?: unknown;
+}> {}
+
 export type HarnessError =
   | ThoughtError
   | TriageError
@@ -61,4 +75,5 @@ export type HarnessError =
   | PlaybookError
   | RexError
   | MuxError
-  | TuiError;
+  | TuiError
+  | FormaError;

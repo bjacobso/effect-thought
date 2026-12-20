@@ -1,8 +1,10 @@
 #!/usr/bin/env node
+import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Layer } from "effect";
 import * as Agent from "./Agent.js";
+import * as Forma from "./Forma.js";
 import * as Harness from "./Harness.js";
 import * as Multiplexer from "./Multiplexer.js";
 import * as Orb from "./Orb.js";
@@ -18,20 +20,31 @@ type MuxBackendChoice = "rex" | "herdr" | "tmux" | "memory";
 
 const argv = process.argv.slice(2);
 const hasFlag = (flag: string): boolean => argv.includes(flag);
-const flagValue = (flag: string): string | undefined => {
-  const idx = argv.indexOf(flag);
-  return idx >= 0 ? argv[idx + 1] : undefined;
+const flagValue = (...flags: readonly string[]): string | undefined => {
+  for (const flag of flags) {
+    const idx = argv.indexOf(flag);
+    if (idx >= 0) {
+      const next = argv[idx + 1];
+      if (next && !next.startsWith("-")) return next;
+    }
+  }
+  return undefined;
 };
 
-const HELP = `effect-thought — Quick Thought Capture, Threads Overview & Pluggable Multiplexer TUI
+const HELP = `effect-thought — Quick Thought Capture, Threads Overview & Literate Forma Harness TUI
 
 Usage:
   thought [options]
 
-Options:
+Config (Literate Forma Markdown):
+  -c, --config <path>         Load a literate Forma harness.md (auto-discovers ./harness.md, ./HARNESS.md)
+  --init [path]               Scaffold a starter literate harness.md (default: ./harness.md)
+  --check [path]              Check harness.md with exact file:line:col diagnostics and exit
+
+Runtime Options:
   --demo                      Seed sample threads if empty so you can explore the dashboard immediately
   --mux <auto|rex|herdr|tmux|memory>
-                              Select terminal multiplexer backend (default: auto-detect)
+                              Override terminal multiplexer backend (default: config or auto-detect)
   --live-rex                  Shortcut for --mux rex
   --herdr                     Shortcut for --mux herdr
   --tmux                      Shortcut for --mux tmux
@@ -64,7 +77,7 @@ const probe = (mux: Multiplexer.MultiplexerShape): Promise<boolean> =>
     ),
   );
 
-const resolveBackend = async (): Promise<MuxBackendChoice> => {
+const explicitBackendOverride = (): MuxBackendChoice | undefined => {
   const explicit = flagValue("--mux")?.toLowerCase();
   if (explicit === "rex" || explicit === "herdr" || explicit === "tmux" || explicit === "memory") {
     return explicit;
@@ -73,8 +86,10 @@ const resolveBackend = async (): Promise<MuxBackendChoice> => {
   if (hasFlag("--herdr")) return "herdr";
   if (hasFlag("--tmux")) return "tmux";
   if (hasFlag("--live-rex")) return "rex";
+  return undefined;
+};
 
-  // Auto-detect based on environment hints first, then live probes
+const detectBackend = async (): Promise<MuxBackendChoice> => {
   if (process.env["REX_BLOCK"]) {
     if (await probe(Multiplexer.fromRex(Rex.makeCliRex({ timeoutMs: 1_500 })))) return "rex";
   }
@@ -126,13 +141,143 @@ const backendLabel = (backend: MuxBackendChoice, demoMode: boolean): string => {
 };
 
 const runCli = async () => {
-  const backend = await resolveBackend();
+  const selfBin = process.argv[1] ? [process.execPath, process.argv[1]] : ["thought"];
+
+  // 1. Scaffold a starter literate harness.md
+  if (hasFlag("--init")) {
+    const targetPath = path.resolve(flagValue("--init") ?? "harness.md");
+    const backend = explicitBackendOverride() ?? (await detectBackend());
+    const content = Forma.starterHarnessMarkdown({
+      backend: backend === "memory" ? "herdr" : backend,
+    });
+    await fs.writeFile(targetPath, content, "utf8");
+    console.log(`Created literate Forma harness config at ${targetPath}`);
+    return;
+  }
+
+  // 2. Check a literate harness.md and report exact file:line:col diagnostics
+  if (hasFlag("--check")) {
+    const checkPath =
+      flagValue("--check", "--config", "-c") ?? (await Effect.runPromise(Forma.discoverConfig()));
+    if (!checkPath) {
+      console.error("No harness.md found. Pass a path or run `thought --init`.");
+      process.exit(1);
+    }
+    const resolved = path.resolve(checkPath);
+    const source = await fs.readFile(resolved, "utf8");
+    const result = Forma.compileSource(source, { file: resolved });
+    if (result.diagnostics.length > 0) {
+      console.error(Forma.formatDiagnostics(result.diagnostics));
+    }
+    if (!result.ok) {
+      process.exit(1);
+    }
+    const d = result.document;
+    console.log(
+      `✓ ${path.basename(resolved)} ok (${d.multiplexers.length} mux, ${d.agents.length} agents, ${d.orbs.length} orbs, ${d.playbooks.length} playbooks, ${d.quickActions.length} quick actions, ${d.harnesses.length} harness)`,
+    );
+    return;
+  }
+
   const demoMode = hasFlag("--demo");
+  const configPath =
+    flagValue("--config", "-c") ?? (await Effect.runPromise(Forma.discoverConfig()));
   const storePath =
     flagValue("--store") ??
     path.join(os.homedir(), ".local", "share", "effect-thought", "threads.json");
 
-  const selfBin = process.argv[1] ? [process.execPath, process.argv[1]] : ["thought"];
+  const overrideBackend = explicitBackendOverride();
+
+  let harnessConfig: Harness.HarnessConfig;
+  let promptSpec: Tui.PromptTuiSpec;
+  let backend: MuxBackendChoice;
+  let muxLayer: Layer.Layer<Multiplexer.Multiplexer>;
+  let orbLayer: Layer.Layer<Orb.OrbProvider>;
+
+  if (configPath) {
+    const hydrated = await Effect.runPromise(
+      Forma.loadFile(configPath, {
+        cliCommand: [...selfBin, "--config", path.resolve(configPath)],
+        ...(overrideBackend !== undefined ? { overrideMux: overrideBackend } : {}),
+      }).pipe(Effect.provide(Forma.embedded)),
+    );
+    backend = overrideBackend ?? hydrated.muxBackend;
+    // If harness.md requests a live backend that isn't running during --demo, keep memory preview when explicitly requested
+    const effectiveBackend: MuxBackendChoice =
+      demoMode && !overrideBackend && !(await probe(muxShapeFor(backend))) ? "memory" : backend;
+    backend = effectiveBackend;
+    muxLayer = effectiveBackend === hydrated.muxBackend ? hydrated.muxLayer : muxLayerFor(backend);
+    orbLayer = hydrated.orbLayer;
+    harnessConfig = hydrated.harnessConfig;
+    promptSpec = {
+      ...hydrated.promptSpec,
+      subtitle:
+        hydrated.promptSpec.subtitle ??
+        `${path.basename(configPath)} · ${backendLabel(backend, demoMode)}`,
+    };
+  } else {
+    backend = overrideBackend ?? (await detectBackend());
+    muxLayer = muxLayerFor(backend);
+    orbLayer = Orb.local();
+
+    const featureOrb = Playbook.presets.agentWorkspace({
+      id: "feature-orb",
+      title: "Feature Orb",
+      agent: Agent.claude,
+      orb: Orb.localSpec(process.cwd()),
+      sidecarCommand: [process.env["SHELL"] ?? "/bin/zsh"],
+    });
+
+    const debugTriage = Playbook.presets.debugTriage({
+      id: "debug-triage",
+      agent: Agent.codex,
+      orb: Orb.localSpec(process.cwd()),
+    });
+
+    const quickAsk = Playbook.presets.quickAsk({
+      id: "quick-ask",
+      agent: Agent.amp,
+    });
+
+    harnessConfig = {
+      name: "Thought Harness",
+      playbooks: [featureOrb, debugTriage, quickAsk],
+      defaultPlaybook: "feature-orb",
+      cliCommand: [...selfBin, "--mux", backend === "memory" ? "rex" : backend],
+      launcher: {
+        key: "cmd+shift+space",
+        presentation: "floating",
+        title: "Thought Harness",
+      },
+      rexConfig: RexConfig.mode("thought", [
+        { key: "t", action: "thought_capture" },
+        { key: "escape", action: "mode.pop" },
+      ]),
+    };
+
+    const runTestsAction = Tui.threadAction({
+      id: "run-tests",
+      key: "t",
+      label: "Tests",
+      description: "Send `pnpm test` to this thread's pane",
+      run: ({ thread, harness }) =>
+        Effect.map(harness.sendToThread(thread.id, "pnpm test", { enter: true }), () => ({
+          _tag: "Notice" as const,
+          message: `Sent \`pnpm test\` to @${thread.slug}`,
+        })),
+    });
+
+    promptSpec = Tui.definePrompt({
+      title: "Thought Harness",
+      subtitle: backendLabel(backend, demoMode),
+      placeholder: "Start a new thought... (/feature-orb, /debug-triage, @thread, #tag)",
+      closeOnSubmit: false,
+      showLivePreview: true,
+      showThreadList: true,
+      maxVisibleThreads: 6,
+      extraThreadActions: [runTestsAction],
+    });
+  }
 
   if (hasFlag("--open-mux") || hasFlag("--open-rex")) {
     const targetBackend: MuxBackendChoice =
@@ -140,82 +285,30 @@ const runCli = async () => {
     const mux = muxShapeFor(targetBackend);
     const layout = RexLayout.terminal({
       label: "thought-tui",
-      command: [...selfBin, ...(demoMode ? ["--demo"] : []), "--mux", targetBackend],
+      command: [
+        ...selfBin,
+        ...(configPath ? ["--config", path.resolve(configPath)] : []),
+        ...(demoMode ? ["--demo"] : []),
+        "--mux",
+        targetBackend,
+      ],
       shell: "none",
       cwd: process.cwd(),
       keepOpen: false,
     });
     await Effect.runPromise(
       mux
-        .createOverlay({ title: "Thought Harness", layout })
-        .pipe(Effect.catch(() => mux.createTab({ title: "Thought Harness", layout }))),
+        .createOverlay({ title: promptSpec.title, layout })
+        .pipe(Effect.catch(() => mux.createTab({ title: promptSpec.title, layout }))),
     );
     return;
   }
 
-  const featureOrb = Playbook.presets.agentWorkspace({
-    id: "feature-orb",
-    title: "Feature Orb",
-    agent: Agent.claude,
-    orb: Orb.localSpec(process.cwd()),
-    sidecarCommand: [process.env["SHELL"] ?? "/bin/zsh"],
-  });
-
-  const debugTriage = Playbook.presets.debugTriage({
-    id: "debug-triage",
-    agent: Agent.codex,
-    orb: Orb.localSpec(process.cwd()),
-  });
-
-  const quickAsk = Playbook.presets.quickAsk({
-    id: "quick-ask",
-    agent: Agent.amp,
-  });
-
-  const harnessConfig: Harness.HarnessConfig = {
-    name: "Thought Harness",
-    playbooks: [featureOrb, debugTriage, quickAsk],
-    defaultPlaybook: "feature-orb",
-    cliCommand: [...selfBin, "--mux", backend === "memory" ? "rex" : backend],
-    launcher: {
-      key: "cmd+shift+space",
-      presentation: "floating",
-      title: "Thought Harness",
-    },
-    rexConfig: RexConfig.mode("thought", [
-      { key: "t", action: "thought_capture" },
-      { key: "escape", action: "mode.pop" },
-    ]),
-  };
-
-  const runTestsAction = Tui.threadAction({
-    id: "run-tests",
-    key: "t",
-    label: "Tests",
-    description: "Send `pnpm test` to this thread's pane",
-    run: ({ thread, harness }) =>
-      Effect.map(harness.sendToThread(thread.id, "pnpm test", { enter: true }), () => ({
-        _tag: "Notice" as const,
-        message: `Sent \`pnpm test\` to @${thread.slug}`,
-      })),
-  });
-
-  const promptSpec = Tui.definePrompt({
-    title: "Thought Harness",
-    subtitle: backendLabel(backend, demoMode),
-    placeholder: "Start a new thought... (/feature-orb, /debug-triage, @thread, #tag)",
-    closeOnSubmit: false,
-    showLivePreview: true,
-    showThreadList: true,
-    maxVisibleThreads: 6,
-    extraThreadActions: [runTestsAction],
-  });
-
   const runtimeLayer = Layer.mergeAll(
     Triage.heuristic(),
     demoMode && !flagValue("--store") ? Thread.memory() : Thread.jsonFile(storePath),
-    Orb.local(),
-    muxLayerFor(backend),
+    orbLayer,
+    muxLayer,
     Tui.terminal,
   );
 

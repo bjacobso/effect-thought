@@ -28,6 +28,7 @@
   },
   "files": [
     "dist",
+    "preludes",
     "LICENSE",
     "README.md"
   ],
@@ -45,6 +46,10 @@
     "./Errors": {
       "types": "./dist/Errors.d.ts",
       "import": "./dist/Errors.js"
+    },
+    "./Forma": {
+      "types": "./dist/Forma.d.ts",
+      "import": "./dist/Forma.js"
     },
     "./Harness": {
       "types": "./dist/Harness.d.ts",
@@ -123,5 +128,11 @@
   "engines": {
     "node": ">=22.12.0"
   },
-  "packageManager": "pnpm@10.20.0"
+  "packageManager": "pnpm@10.20.0",
+  "forma": {
+    "exports": {
+      ".": "./preludes/harness.lisp"
+    },
+    "prelude": "./preludes/harness.lisp"
+  }
 }

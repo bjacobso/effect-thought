@@ -14,6 +14,7 @@ Inspired by the **Amp Orbs** model (isolated execution environments + persistent
 | `Triage` | Pluggable `Triager` service (`heuristic`, external CLI `command`, custom LLM `custom`, `chain`, `withConfidenceFloor`) returning `RouteToThread`, `StartNewThread`, `ForkThread`, `RunPlaybook`, `Clarify`, or `Defer`. |
 | `Playbook` | Typed "then does xyz" workflows (`openLayout`, `launchAgent`, `sendToBlock`, `focusBlock`, `runShell`, `effectStep`) plus presets (`agentWorkspace`, `debugTriage`, `quickAsk`). |
 | `Agent` | Pluggable coding agent specs (`claude`, `codex`, `amp`, `opencode`, `shell`, `custom`) with resume rules & prompt delivery modes. |
+| `Forma` | Literate Forma Markdown (`harness.md`) compiler, cross-reference checker (exact `.md` `line:col` diagnostics), and live hydrator backed by `preludes/harness.lisp`. |
 | `Multiplexer` | Pluggable terminal multiplexer service with built-in adapters for **Rex** (`Multiplexer.rex`), **Herdr** (`Multiplexer.herdr`), **tmux** (`Multiplexer.tmux`), in-memory simulator (`Multiplexer.memory`), and `Multiplexer.custom` for any other multiplexer. |
 | `RexLayout` | Typed layout DSL compiling to `rex.layout.*` Lua, Rex control API JSON, or recursive splits on Herdr / tmux. |
 | `RexConfig` | Typed Rex `init.lua` compiler for keybindings, modes, hosts, resume rules, custom actions, `rex.session.new_layer` floating launchers, and `rex.ui.input`/`rex.ui.pick`. |
@@ -73,6 +74,20 @@ const LiveLayer = Layer.mergeAll(
 
 await Effect.runPromise(program.pipe(Effect.provide(LiveLayer)));
 ```
+
+## Literate Forma Configuration (`harness.md`)
+
+`effect-thought` ships a real [Forma](https://forma-lang.com) prelude at [`preludes/harness.lisp`](./preludes/harness.lisp) (and declares `"forma"` in `package.json`), so you can author your entire setup as a literate Markdown runbook — see [`examples/harness.md`](./examples/harness.md):
+
+```bash
+thought --init                       # Scaffold a starter ./harness.md
+thought --check                      # Validate harness.md with exact file:line:col diagnostics
+thought                              # Auto-discovers ./harness.md (or pass --config path/to/harness.md)
+thought --config examples/harness.md --demo
+thought --config examples/harness.md --print-lua
+```
+
+Inside `harness.md`, prose, tables, and ```` ```forma ignore ```` blocks are untouched, while executable ```` ```forma ```` blocks declare checked `(multiplexer ...)`, `(agent ...)`, `(orb ...)`, `(playbook ...)`, `(quick-action ...)`, `(tui ...)`, and `(harness ...)` forms.
 
 ## Quick-Open Dashboard TUI
 
