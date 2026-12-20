@@ -8,7 +8,7 @@ import type * as Thought from "./Thought.js";
 import type * as Thread from "./Thread.js";
 import type * as Triage from "./Triage.js";
 
-export type TuiMode = "capture" | "threads" | "playbooks" | "clarify";
+export type TuiMode = "capture" | "threads" | "playbooks" | "actions" | "clarify";
 
 export interface TuiTheme {
   readonly accent: string;
@@ -68,6 +68,53 @@ export interface Viewport {
   readonly rows: number;
 }
 
+export interface PeekDrawer {
+  readonly threadId: string;
+  readonly title: string;
+  readonly content: string;
+}
+
+export interface ThreadActionContext {
+  readonly thread: Thread.Thread;
+  readonly harness: Harness.HarnessShape;
+  readonly state: TuiState;
+}
+
+export type ThreadActionResult =
+  | {
+      readonly _tag: "Notice";
+      readonly message: string;
+      readonly close?: boolean;
+      readonly refresh?: boolean;
+    }
+  | {
+      readonly _tag: "PrefillPrompt";
+      readonly text: string;
+      readonly statusMessage?: string;
+    }
+  | {
+      readonly _tag: "Peek";
+      readonly title: string;
+      readonly content: string;
+    }
+  | {
+      readonly _tag: "Done";
+      readonly close?: boolean;
+    };
+
+export interface ThreadQuickAction {
+  readonly id: string;
+  /** Single-key shortcut while a thread is focused (e.g. `f`, `a`, `k`, `p`, `d`, `x`). */
+  readonly key: string;
+  readonly label: string;
+  readonly description?: string;
+  /** Optional predicate to enable this action only for matching threads. */
+  readonly when?: (thread: Thread.Thread) => boolean;
+  readonly run: (
+    ctx: ThreadActionContext,
+  ) => Effect.Effect<ThreadActionResult, HarnessError | TuiError>;
+}
+
 export interface TuiState {
   readonly mode: TuiMode;
   readonly input: string;
@@ -75,9 +122,12 @@ export interface TuiState {
   readonly history: readonly string[];
   readonly historyIndex: number;
   readonly selectedIndex: number;
+  readonly selectedThreadIndex: number;
+  readonly selectedActionIndex: number;
   readonly threads: readonly Thread.Thread[];
   readonly playbooks: readonly Playbook.Playbook[];
   readonly preview?: Harness.PreviewResult;
+  readonly peek?: PeekDrawer;
   readonly clarification?: {
     readonly thought: Thought.Thought;
     readonly decision: Triage.ClarifyDecision;
@@ -98,6 +148,11 @@ export type TuiCommand =
       readonly decision: Triage.ConcreteDecision;
     }
   | { readonly _tag: "FocusThread"; readonly threadId: string }
+  | {
+      readonly _tag: "RunThreadAction";
+      readonly threadId: string;
+      readonly actionId: string;
+    }
   | { readonly _tag: "RefreshThreads" }
   | { readonly _tag: "Quit" };
 
@@ -125,6 +180,10 @@ export interface PromptTuiSpec {
   readonly maxVisibleThreads?: number;
   readonly closeOnSubmit?: boolean;
   readonly initialInput?: string;
+  /** Quick actions available on each thread. Defaults to `defaultThreadActions`. */
+  readonly threadActions?: readonly ThreadQuickAction[];
+  /** Extra custom quick actions appended to the default thread actions. */
+  readonly extraThreadActions?: readonly ThreadQuickAction[];
   readonly customCommands?: readonly CustomTuiCommand[];
   readonly widgets?: TuiWidgets;
   readonly onKey?: (
@@ -152,8 +211,107 @@ export class TuiRenderer extends Context.Service<TuiRenderer, TuiRendererShape>(
 
 export const layer = (renderer: TuiRendererShape) => Layer.succeed(TuiRenderer, renderer);
 
-/** Helper to define a custom prompt-input TUI specification with strong types. */
+/** Helper to define a custom prompt-input & threads dashboard TUI specification. */
 export const definePrompt = (spec: PromptTuiSpec): PromptTuiSpec => spec;
+
+/** Helper to define a typed per-thread quick action. */
+export const threadAction = (action: ThreadQuickAction): ThreadQuickAction => action;
+
+/**
+ * Built-in per-thread quick actions shown in the Threads Overview and Action Palette.
+ */
+export const defaultThreadActions: readonly ThreadQuickAction[] = [
+  threadAction({
+    id: "focus",
+    key: "f",
+    label: "Focus",
+    description: "Jump to this thread's Rex session / pane",
+    run: ({ thread, harness }) =>
+      Effect.map(harness.focusThread(thread.id), () => ({
+        _tag: "Notice" as const,
+        message: `Focused @${thread.slug} in Rex`,
+        close: true,
+      })),
+  }),
+  threadAction({
+    id: "attach",
+    key: "a",
+    label: "Attach",
+    description: "Compose a follow-up prompt routed to this thread",
+    run: ({ thread }) =>
+      Effect.succeed({
+        _tag: "PrefillPrompt" as const,
+        text: `@${thread.slug} `,
+        statusMessage: `Attaching follow-up to @${thread.slug}`,
+      }),
+  }),
+  threadAction({
+    id: "fork",
+    key: "k",
+    label: "Fork",
+    description: "Fork a new thread / orb from this thread",
+    run: ({ thread }) =>
+      Effect.succeed({
+        _tag: "PrefillPrompt" as const,
+        text: `/fork @${thread.slug} `,
+        statusMessage: `Forking from @${thread.slug}`,
+      }),
+  }),
+  threadAction({
+    id: "peek",
+    key: "p",
+    label: "Peek",
+    description: "Capture live terminal output from this thread's Rex pane",
+    run: ({ thread, harness }) =>
+      Effect.map(harness.captureThread(thread.id, { trim: true }), ({ output }) => ({
+        _tag: "Peek" as const,
+        title: `@${thread.slug}${thread.rex.blockId ? ` (${thread.rex.blockId})` : ""}`,
+        content:
+          output.length > 0
+            ? output
+            : `(no terminal output captured yet — last event: ${thread.events[thread.events.length - 1]?.summary ?? thread.summary})`,
+      })),
+  }),
+  threadAction({
+    id: "done",
+    key: "d",
+    label: "Done",
+    description: "Mark thread done and put its orb to sleep",
+    when: (thread) => thread.status !== "done",
+    run: ({ thread, harness }) =>
+      Effect.map(harness.setThreadStatus(thread.id, "done"), () => ({
+        _tag: "Notice" as const,
+        message: `Marked @${thread.slug} done`,
+        refresh: true,
+      })),
+  }),
+  threadAction({
+    id: "archive",
+    key: "x",
+    label: "Archive",
+    description: "Archive thread and put its orb to sleep",
+    when: (thread) => thread.status !== "archived",
+    run: ({ thread, harness }) =>
+      Effect.map(harness.archiveThread(thread.id), () => ({
+        _tag: "Notice" as const,
+        message: `Archived @${thread.slug}`,
+        refresh: true,
+      })),
+  }),
+];
+
+/** Resolve the active quick actions list for a given thread. */
+export const actionsForThread = (
+  spec: PromptTuiSpec,
+  thread: Thread.Thread | undefined,
+): readonly ThreadQuickAction[] => {
+  const configured = spec.threadActions ?? [
+    ...defaultThreadActions,
+    ...(spec.extraThreadActions ?? []),
+  ];
+  if (!thread) return configured;
+  return configured.filter((a) => (a.when ? a.when(thread) : true));
+};
 
 const resolveTheme = (spec: PromptTuiSpec): TuiTheme => {
   if (spec.theme?.noColor) return plainTheme;
@@ -173,6 +331,8 @@ export const initialState = (
     history: [],
     historyIndex: -1,
     selectedIndex: 0,
+    selectedThreadIndex: 0,
+    selectedActionIndex: 0,
     threads,
     playbooks,
     exited: false,
@@ -384,8 +544,13 @@ const cycleMode = (mode: TuiMode, reverse = false): TuiMode => {
   return order[next]!;
 };
 
+const currentThread = (state: TuiState): Thread.Thread | undefined => {
+  if (state.threads.length === 0) return undefined;
+  return state.threads[state.selectedThreadIndex % state.threads.length];
+};
+
 /**
- * Pure deterministic reducer for the custom prompt-input TUI.
+ * Pure deterministic reducer for the unified Prompt + Threads Overview + Quick Actions TUI.
  */
 export const reduce = (
   state: TuiState,
@@ -404,7 +569,14 @@ export const reduce = (
     return { state: { ...state, exited: true }, command: { _tag: "Quit" } };
   }
 
+  // Escape backs out cleanly layer by layer: actions -> clarify -> peek -> non-capture -> quit
   if (key.name === "escape") {
+    if (state.mode === "actions") {
+      return {
+        state: { ...state, mode: "threads", selectedActionIndex: 0 },
+        command: { _tag: "None" },
+      };
+    }
     if (state.mode === "clarify") {
       const { clarification: _drop, ...rest } = state;
       return {
@@ -416,6 +588,10 @@ export const reduce = (
         },
         command: { _tag: "None" },
       };
+    }
+    if (state.peek) {
+      const { peek: _drop, ...rest } = state;
+      return { state: rest, command: { _tag: "None" } };
     }
     if (state.mode !== "capture") {
       return { state: { ...state, mode: "capture", selectedIndex: 0 }, command: { _tag: "None" } };
@@ -465,7 +641,50 @@ export const reduce = (
     return { state, command: { _tag: "None" } };
   }
 
-  // Tab handling: apply autocomplete suggestion in capture mode if present, else cycle tabs
+  // Thread Quick-Actions Palette mode
+  if (state.mode === "actions") {
+    const thread = currentThread(state);
+    const actions = actionsForThread(spec, thread);
+    if (!thread || actions.length === 0) {
+      return { state: { ...state, mode: "threads" }, command: { _tag: "None" } };
+    }
+    if (key.name === "up" || (key.ctrl && key.name === "p") || key.name === "k") {
+      const next = (state.selectedActionIndex - 1 + actions.length) % actions.length;
+      return { state: { ...state, selectedActionIndex: next }, command: { _tag: "None" } };
+    }
+    if (key.name === "down" || (key.ctrl && key.name === "n") || key.name === "j") {
+      const next = (state.selectedActionIndex + 1) % actions.length;
+      return { state: { ...state, selectedActionIndex: next }, command: { _tag: "None" } };
+    }
+    if (key.name === "return") {
+      const chosen = actions[state.selectedActionIndex % actions.length]!;
+      return {
+        state: { ...state, mode: "threads", selectedActionIndex: 0 },
+        command: { _tag: "RunThreadAction", threadId: thread.id, actionId: chosen.id },
+      };
+    }
+    if (/^[1-9]$/.test(key.name)) {
+      const chosen = actions[Number(key.name) - 1];
+      if (chosen) {
+        return {
+          state: { ...state, mode: "threads", selectedActionIndex: 0 },
+          command: { _tag: "RunThreadAction", threadId: thread.id, actionId: chosen.id },
+        };
+      }
+    }
+    const byHotkey = actions.find(
+      (a) => !key.ctrl && !key.alt && a.key.toLowerCase() === key.name.toLowerCase(),
+    );
+    if (byHotkey) {
+      return {
+        state: { ...state, mode: "threads", selectedActionIndex: 0 },
+        command: { _tag: "RunThreadAction", threadId: thread.id, actionId: byHotkey.id },
+      };
+    }
+    return { state, command: { _tag: "None" } };
+  }
+
+  // Tab handling: apply autocomplete suggestion in capture mode if present, else cycle focus
   if (key.name === "tab") {
     const suggestions = computeSuggestions(state, spec);
     if (state.mode === "capture" && suggestions.length > 0 && !key.shift) {
@@ -481,37 +700,55 @@ export const reduce = (
     };
   }
 
-  // Threads browser mode
+  // Threads Overview mode (with inline + palette quick actions)
   if (state.mode === "threads") {
     const len = state.threads.length;
-    if (key.name === "up" || (key.ctrl && key.name === "p") || key.name === "k") {
-      const next = len === 0 ? 0 : (state.selectedIndex - 1 + len) % len;
-      return { state: { ...state, selectedIndex: next }, command: { _tag: "None" } };
+    if (key.name === "up" || (key.ctrl && key.name === "p")) {
+      const next = len === 0 ? 0 : (state.selectedThreadIndex - 1 + len) % len;
+      return { state: { ...state, selectedThreadIndex: next }, command: { _tag: "None" } };
     }
     if (key.name === "down" || (key.ctrl && key.name === "n") || key.name === "j") {
-      const next = len === 0 ? 0 : (state.selectedIndex + 1) % len;
-      return { state: { ...state, selectedIndex: next }, command: { _tag: "None" } };
+      const next = len === 0 ? 0 : (state.selectedThreadIndex + 1) % len;
+      return { state: { ...state, selectedThreadIndex: next }, command: { _tag: "None" } };
     }
-    if (key.name === "return" && len > 0) {
-      const thread = state.threads[state.selectedIndex % len]!;
+    // Quick jump back to New Prompt composer
+    if (!key.ctrl && !key.alt && (key.name === "n" || key.name === "i" || key.name === "/")) {
+      const nextInput = key.name === "/" ? "/" : state.input;
       return {
-        state: { ...state, statusMessage: `Focused thread ${thread.slug}` },
-        command: { _tag: "FocusThread", threadId: thread.id },
+        state: { ...state, mode: "capture", input: nextInput, cursor: nextInput.length },
+        command: key.name === "/" ? { _tag: "Preview" } : { _tag: "None" },
       };
     }
-    if (key.name === "a" && len > 0) {
-      const thread = state.threads[state.selectedIndex % len]!;
-      const nextInput = `@${thread.slug} `;
-      return {
-        state: {
-          ...state,
-          mode: "capture",
-          input: nextInput,
-          cursor: nextInput.length,
-          selectedIndex: 0,
-        },
-        command: { _tag: "Preview" },
-      };
+    if (len > 0) {
+      const thread = currentThread(state)!;
+      const actions = actionsForThread(spec, thread);
+
+      // Open the quick-actions palette for the selected thread
+      if (!key.ctrl && !key.alt && (key.name === "." || key.name === " ")) {
+        return {
+          state: { ...state, mode: "actions", selectedActionIndex: 0 },
+          command: { _tag: "None" },
+        };
+      }
+
+      // Direct Enter focuses the thread in Rex
+      if (key.name === "return") {
+        return {
+          state: { ...state, statusMessage: `Focused thread ${thread.slug}` },
+          command: { _tag: "FocusThread", threadId: thread.id },
+        };
+      }
+
+      // Direct single-key quick action dispatch (f/a/k/p/d/x or any custom hotkey)
+      if (!key.ctrl && !key.alt) {
+        const matched = actions.find((a) => a.key.toLowerCase() === key.name.toLowerCase());
+        if (matched) {
+          return {
+            state,
+            command: { _tag: "RunThreadAction", threadId: thread.id, actionId: matched.id },
+          };
+        }
+      }
     }
     return { state, command: { _tag: "None" } };
   }
@@ -544,7 +781,7 @@ export const reduce = (
     return { state, command: { _tag: "None" } };
   }
 
-  // Capture mode editing & submission
+  // Capture (New Prompt) mode editing & submission
   const suggestions = computeSuggestions(state, spec);
 
   if (key.name === "up" || (key.ctrl && key.name === "p")) {
@@ -581,6 +818,13 @@ export const reduce = (
       return {
         state: { ...state, historyIndex: nextIdx, input: entry, cursor: entry.length },
         command: { _tag: "Preview" },
+      };
+    }
+    // Pressing down from an empty prompt jumps straight into the Threads Overview!
+    if (state.input.length === 0 && state.threads.length > 0) {
+      return {
+        state: { ...state, mode: "threads" },
+        command: { _tag: "None" },
       };
     }
     return { state, command: { _tag: "None" } };
@@ -693,6 +937,50 @@ const truncate = (text: string, width: number): string => {
   return text.length <= width ? text : `${text.slice(0, width - 1)}…`;
 };
 
+const statusGlyph = (status: Thread.ThreadStatus, theme: TuiTheme): string => {
+  switch (status) {
+    case "active":
+      return `${theme.success}●${theme.reset}`;
+    case "waiting":
+      return `${theme.warning}◐${theme.reset}`;
+    case "idle":
+      return `${theme.muted}○${theme.reset}`;
+    case "done":
+      return `${theme.accent}✓${theme.reset}`;
+    case "archived":
+      return `${theme.muted}×${theme.reset}`;
+  }
+};
+
+const formatAge = (iso: string): string => {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return "now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  return `${Math.floor(hrs / 24)}d`;
+};
+
+const formatThreadSummaryCounts = (threads: readonly Thread.Thread[], theme: TuiTheme): string => {
+  const active = threads.filter((t) => t.status === "active").length;
+  const waiting = threads.filter((t) => t.status === "waiting").length;
+  const done = threads.filter((t) => t.status === "done").length;
+  const parts: string[] = [];
+  if (active > 0) parts.push(`${theme.success}● ${active} active${theme.reset}`);
+  if (waiting > 0) parts.push(`${theme.warning}◐ ${waiting} waiting${theme.reset}`);
+  if (done > 0) parts.push(`${theme.accent}✓ ${done} done${theme.reset}`);
+  return parts.length > 0 ? parts.join("  ") : `${theme.muted}0 threads${theme.reset}`;
+};
+
+const formatQuickActionStrip = (actions: readonly ThreadQuickAction[], theme: TuiTheme): string => {
+  const items = actions.map((a) => `${theme.accent}[${a.key}]${theme.reset} ${a.label}`);
+  items.push(`${theme.muted}[.] More${theme.reset}`);
+  return items.join("  ");
+};
+
 const formatDecisionPreview = (preview: Harness.PreviewResult, theme: TuiTheme): string => {
   const d = preview.decision;
   const pct = `${Math.round(d.confidence * 100)}%`;
@@ -731,32 +1019,108 @@ const formatOutcomeBanner = (outcome: Harness.HarnessOutcome, theme: TuiTheme): 
   }
 };
 
+const renderThreadOverviewLines = (
+  state: TuiState,
+  spec: PromptTuiSpec,
+  theme: TuiTheme,
+  innerWidth: number,
+  focused: boolean,
+): string[] => {
+  const lines: string[] = [];
+  const limit = spec.maxVisibleThreads ?? (focused ? 8 : 5);
+  const heading = focused
+    ? `${theme.accent}${theme.bold}THREADS OVERVIEW${theme.reset} ${theme.muted}— ↑/↓ select · Enter focus · . quick actions · n new prompt${theme.reset}`
+    : `${theme.muted}THREADS OVERVIEW — Tab or ↓ to focus & run quick actions${theme.reset}`;
+  lines.push(heading);
+
+  if (state.threads.length === 0) {
+    lines.push(
+      `  ${theme.muted}No active threads yet. Type a thought above to spin up your first orb.${theme.reset}`,
+    );
+    return lines;
+  }
+
+  const visible = state.threads.slice(0, limit);
+  const activeIdx = state.selectedThreadIndex % state.threads.length;
+
+  visible.forEach((t, idx) => {
+    const isSelected = idx === activeIdx;
+    const pointer = isSelected
+      ? focused
+        ? `${theme.accent}▸${theme.reset}`
+        : `${theme.muted}▸${theme.reset}`
+      : " ";
+    const glyph = statusGlyph(t.status, theme);
+    const meta = [t.playbook, t.agent, t.orb.kind].filter(Boolean).join(" · ");
+    const age = formatAge(t.updatedAt);
+    const tags =
+      t.tags.length > 0
+        ? ` ${theme.muted}${t.tags.map((tag) => `#${tag}`).join(" ")}${theme.reset}`
+        : "";
+    const title = truncate(t.title, Math.max(16, innerWidth - 42));
+    const row = `${pointer} ${glyph} @${t.slug} — ${title} ${theme.muted}[${meta}${age ? ` · ${age}` : ""}]${theme.reset}${tags}`;
+    lines.push(isSelected && focused ? `${theme.bold}${row}${theme.reset}` : row);
+
+    // Show inline quick-action bar + context under the selected thread
+    if (isSelected) {
+      const actions = actionsForThread(spec, t);
+      if (focused) {
+        const coords = [
+          t.orb.branch ? `branch:${t.orb.branch}` : undefined,
+          t.rex.blockId ? `rex:${t.rex.blockId}` : undefined,
+          `${t.events.length} event${t.events.length === 1 ? "" : "s"}`,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        if (coords) {
+          lines.push(
+            `      ${theme.muted}${coords} · ${truncate(t.orb.cwd, innerWidth - 28)}${theme.reset}`,
+          );
+        }
+        lines.push(`      ${formatQuickActionStrip(actions, theme)}`);
+      } else {
+        const compact = actions
+          .slice(0, 4)
+          .map((a) => `[${a.key}] ${a.label}`)
+          .join("  ");
+        lines.push(`      ${theme.muted}Quick (Tab): ${compact}${theme.reset}`);
+      }
+    }
+  });
+
+  if (state.threads.length > limit) {
+    lines.push(`  ${theme.muted}…and ${state.threads.length - limit} more thread(s)${theme.reset}`);
+  }
+
+  return lines;
+};
+
 /**
- * Render the TUI state into a clean ANSI terminal frame.
+ * Render the unified Prompt + Threads Overview + Quick Actions TUI frame.
  */
 export const renderFrame = (
   state: TuiState,
   spec: PromptTuiSpec,
-  viewport: Viewport = { columns: 88, rows: 24 },
+  viewport: Viewport = { columns: 96, rows: 28 },
 ): string => {
   const theme = resolveTheme(spec);
-  const innerWidth = Math.max(40, Math.min(viewport.columns - 4, 100));
+  const innerWidth = Math.max(48, Math.min(viewport.columns - 4, 108));
   const divider = `${theme.border}${"─".repeat(innerWidth)}${theme.reset}`;
   const lines: string[] = [];
 
-  // Title & mode tabs
+  // Header bar with live thread counts
   const tab = (id: TuiMode, label: string) =>
-    state.mode === id
+    state.mode === id || (state.mode === "actions" && id === "threads")
       ? `${theme.accent}${theme.bold}[${label}]${theme.reset}`
       : `${theme.muted} ${label} ${theme.reset}`;
   const tabs = [
-    tab("capture", "Capture"),
+    tab("capture", "Prompt"),
     tab("threads", `Threads (${state.threads.length})`),
     tab("playbooks", `Playbooks (${state.playbooks.length})`),
   ].join(" ");
 
   lines.push(
-    `${theme.bold}${theme.accent}◉ ${spec.title}${theme.reset}${spec.subtitle ? ` ${theme.muted}— ${spec.subtitle}${theme.reset}` : ""}`,
+    `${theme.bold}${theme.accent}◉ ${spec.title}${theme.reset}${spec.subtitle ? ` ${theme.muted}— ${spec.subtitle}${theme.reset}` : ""}   ${formatThreadSummaryCounts(state.threads, theme)}`,
   );
   lines.push(tabs);
 
@@ -765,6 +1129,7 @@ export const renderFrame = (
   }
   lines.push(divider);
 
+  // Always show the New Prompt composer at top (unless inside clarify/playbooks full view)
   if (state.mode === "clarify" && state.clarification) {
     lines.push(
       `${theme.warning}${theme.bold}? ${state.clarification.decision.question}${theme.reset}`,
@@ -783,24 +1148,10 @@ export const renderFrame = (
           : `${prefix} ${truncate(row, innerWidth - 2)}`,
       );
     });
-  } else if (state.mode === "threads") {
-    if (state.threads.length === 0) {
-      lines.push(
-        `${theme.muted}No active threads yet. Press Tab to capture a thought.${theme.reset}`,
-      );
-    } else {
-      const limit = spec.maxVisibleThreads ?? 8;
-      state.threads.slice(0, limit).forEach((t, idx) => {
-        const selected = idx === state.selectedIndex;
-        const prefix = selected ? `${theme.accent}▸${theme.reset}` : " ";
-        const meta = `[${t.status}] ${t.playbook ?? "default"} · ${t.orb.kind}`;
-        const label = `@${t.slug} — ${t.title}  ${theme.muted}${meta}${theme.reset}`;
-        lines.push(
-          selected ? `${prefix} ${theme.bold}${label}${theme.reset}` : `${prefix} ${label}`,
-        );
-      });
-    }
   } else if (state.mode === "playbooks") {
+    lines.push(
+      `${theme.accent}${theme.bold}PLAYBOOKS${theme.reset} ${theme.muted}— Enter to compose with playbook${theme.reset}`,
+    );
     state.playbooks.forEach((pb, idx) => {
       const selected = idx === state.selectedIndex;
       const prefix = selected ? `${theme.accent}▸${theme.reset}` : " ";
@@ -812,15 +1163,27 @@ export const renderFrame = (
       lines.push(selected ? `${prefix} ${theme.bold}${row}${theme.reset}` : `${prefix} ${row}`);
     });
   } else {
-    // Capture mode
+    // Unified Dashboard: Prompt composer on top + Threads Overview below
+    const promptFocused = state.mode === "capture";
     const symbol = spec.promptSymbol ?? "❯";
-    const placeholder = spec.placeholder ?? "Start a thought... (/playbook, @thread, #tag)";
+    const placeholder = spec.placeholder ?? "Start a new thought... (/playbook, @thread, #tag)";
+
+    lines.push(
+      promptFocused
+        ? `${theme.accent}${theme.bold}NEW PROMPT${theme.reset}`
+        : `${theme.muted}NEW PROMPT (press n or Tab to compose)${theme.reset}`,
+    );
+
     const renderedInput =
       state.input.length === 0
         ? `${theme.muted}${placeholder}${theme.reset}`
-        : `${state.input.slice(0, state.cursor)}${theme.highlight}${state.input[state.cursor] ?? " "}${theme.reset}${state.input.slice(state.cursor + 1)}`;
+        : promptFocused
+          ? `${state.input.slice(0, state.cursor)}${theme.highlight}${state.input[state.cursor] ?? " "}${theme.reset}${state.input.slice(state.cursor + 1)}`
+          : state.input;
 
-    lines.push(`${theme.accent}${theme.bold}${symbol}${theme.reset} ${renderedInput}`);
+    lines.push(
+      `${promptFocused ? `${theme.accent}${theme.bold}` : theme.muted}${symbol}${theme.reset} ${renderedInput}`,
+    );
 
     if ((spec.showLivePreview ?? true) && state.preview && state.input.trim().length > 0) {
       lines.push(`  ${formatDecisionPreview(state.preview, theme)}`);
@@ -845,18 +1208,52 @@ export const renderFrame = (
       lines.push(...spec.widgets.belowInput(state, viewport));
     }
 
-    if ((spec.showThreadList ?? true) && state.threads.length > 0 && suggestions.length === 0) {
-      const limit = Math.min(spec.maxVisibleThreads ?? 4, state.threads.length);
+    // Threads overview panel (always visible unless autocomplete dropdown is open)
+    if ((spec.showThreadList ?? true) && suggestions.length === 0) {
       lines.push("");
-      lines.push(`${theme.muted}Active threads:${theme.reset}`);
-      for (const thread of state.threads.slice(0, limit)) {
-        const tags =
-          thread.tags.length > 0
-            ? ` ${theme.muted}${thread.tags.map((t) => `#${t}`).join(" ")}${theme.reset}`
-            : "";
+      lines.push(
+        ...renderThreadOverviewLines(
+          state,
+          spec,
+          theme,
+          innerWidth,
+          state.mode === "threads" || state.mode === "actions",
+        ),
+      );
+    }
+
+    // Quick Actions Palette overlay for the selected thread
+    if (state.mode === "actions") {
+      const thread = currentThread(state);
+      const actions = actionsForThread(spec, thread);
+      if (thread && actions.length > 0) {
+        lines.push("");
         lines.push(
-          `  ${theme.accent}•${theme.reset} @${thread.slug} ${theme.muted}— ${truncate(thread.title, innerWidth - 28)}${theme.reset}${tags}`,
+          `${theme.accent}${theme.bold}QUICK ACTIONS for @${thread.slug}${theme.reset} ${theme.muted}(press key, 1-${actions.length}, or Enter)${theme.reset}`,
         );
+        actions.forEach((act, idx) => {
+          const selected = idx === state.selectedActionIndex % actions.length;
+          const prefix = selected ? `${theme.accent}▸${theme.reset}` : " ";
+          const desc = act.description ? ` — ${act.description}` : "";
+          const row = `[${act.key}] ${act.label}${desc}`;
+          lines.push(
+            selected
+              ? `  ${prefix} ${theme.highlight} ${truncate(row, innerWidth - 6)} ${theme.reset}`
+              : `  ${prefix} ${truncate(row, innerWidth - 4)}`,
+          );
+        });
+      }
+    }
+
+    // Peek drawer for captured Rex terminal output
+    if (state.peek) {
+      lines.push("");
+      lines.push(
+        `${theme.accent}${theme.bold}PEEK ${state.peek.title}${theme.reset} ${theme.muted}(Esc to close)${theme.reset}`,
+      );
+      const previewLines = state.peek.content.split(/\r?\n/).slice(-6);
+      for (const pl of previewLines) {
+        lines.push(`  ${theme.border}│${theme.reset} ${truncate(pl, innerWidth - 6)}`);
       }
     }
   }
@@ -877,11 +1274,13 @@ export const renderFrame = (
     const hints =
       state.mode === "clarify"
         ? "↑/↓ or 1-9 choose · Enter confirm · Esc cancel"
-        : state.mode === "threads"
-          ? "↑/↓ move · Enter focus in Rex · a attach thought · Tab switch · Esc back"
-          : state.mode === "playbooks"
-            ? "↑/↓ move · Enter compose with playbook · Tab switch · Esc back"
-            : "Enter triage · Tab autocomplete/switch · /playbook @thread #tag · Esc quit";
+        : state.mode === "actions"
+          ? "↑/↓ or hotkey run action · Enter confirm · Esc back"
+          : state.mode === "threads"
+            ? "↑/↓ select · Enter focus · . action menu · f/a/k/p/d/x quick actions · n new prompt · Tab switch"
+            : state.mode === "playbooks"
+              ? "↑/↓ move · Enter compose with playbook · Tab switch · Esc back"
+              : "Enter triage · Tab threads/autocomplete · ↓ threads · /playbook @thread #tag · Esc quit";
     lines.push(`${theme.muted}${hints}${theme.reset}`);
   }
 
@@ -894,7 +1293,7 @@ const runCommandStep = (
   state: TuiState,
   command: TuiCommand,
   outcomes: Harness.HarnessOutcome[],
-): Effect.Effect<TuiState, HarnessError> =>
+): Effect.Effect<TuiState, HarnessError | TuiError> =>
   Effect.gen(function* () {
     switch (command._tag) {
       case "None":
@@ -903,7 +1302,12 @@ const runCommandStep = (
 
       case "RefreshThreads": {
         const threads = yield* harness.threads();
-        return { ...state, threads };
+        return {
+          ...state,
+          threads,
+          selectedThreadIndex:
+            threads.length === 0 ? 0 : Math.min(state.selectedThreadIndex, threads.length - 1),
+        };
       }
 
       case "Preview": {
@@ -932,10 +1336,11 @@ const runCommandStep = (
             lastOutcome: outcome,
           };
         }
-        const { preview: _p, clarification: _c, ...rest } = state;
+        const { preview: _p, clarification: _c, peek: _pk, ...rest } = state;
         return {
           ...rest,
           threads,
+          selectedThreadIndex: 0,
           input: "",
           cursor: 0,
           lastOutcome: outcome,
@@ -952,6 +1357,7 @@ const runCommandStep = (
           ...rest,
           mode: "capture",
           threads,
+          selectedThreadIndex: 0,
           input: "",
           cursor: 0,
           selectedIndex: 0,
@@ -964,6 +1370,60 @@ const runCommandStep = (
         yield* harness.focusThread(command.threadId);
         return { ...state, exited: spec.closeOnSubmit ?? true };
       }
+
+      case "RunThreadAction": {
+        const thread = state.threads.find((t) => t.id === command.threadId);
+        if (!thread) return state;
+        const action = actionsForThread(spec, thread).find((a) => a.id === command.actionId);
+        if (!action) return state;
+
+        const result = yield* action.run({ thread, harness, state });
+        switch (result._tag) {
+          case "Notice": {
+            const threads = result.refresh ? yield* harness.threads() : state.threads;
+            const { lastOutcome: _lo, ...rest } = state;
+            return {
+              ...rest,
+              threads,
+              selectedThreadIndex:
+                threads.length === 0 ? 0 : Math.min(state.selectedThreadIndex, threads.length - 1),
+              statusMessage: result.message,
+              exited: result.close ? (spec.closeOnSubmit ?? true) : false,
+            };
+          }
+          case "PrefillPrompt": {
+            const nextState: TuiState = {
+              ...state,
+              mode: "capture",
+              input: result.text,
+              cursor: result.text.length,
+              selectedIndex: 0,
+              ...(result.statusMessage !== undefined
+                ? { statusMessage: result.statusMessage }
+                : {}),
+            };
+            const preview = yield* Effect.catch(
+              harness.preview(result.text, { origin: "tui" }),
+              () => Effect.succeed(undefined),
+            );
+            return preview ? { ...nextState, preview } : nextState;
+          }
+          case "Peek": {
+            return {
+              ...state,
+              peek: {
+                threadId: thread.id,
+                title: result.title,
+                content: result.content,
+              },
+              statusMessage: `Peeking ${result.title}`,
+            };
+          }
+          case "Done": {
+            return { ...state, exited: result.close ?? false };
+          }
+        }
+      }
     }
   });
 
@@ -972,7 +1432,7 @@ const runCommandStep = (
  */
 export const makeMemoryRenderer = (
   scriptedKeys: readonly (KeyEvent | string)[],
-  viewport: Viewport = { columns: 88, rows: 24 },
+  viewport: Viewport = { columns: 96, rows: 28 },
 ): TuiRendererShape => ({
   run: (harness, spec) =>
     Effect.gen(function* () {
@@ -1022,8 +1482,8 @@ export const makeTerminalRenderer = (): TuiRendererShape => ({
         const frames: string[] = [];
 
         const currentViewport = (): Viewport => ({
-          columns: stdout.columns || 88,
-          rows: stdout.rows || 24,
+          columns: stdout.columns || 96,
+          rows: stdout.rows || 28,
         });
 
         const draw = () => {
@@ -1120,7 +1580,7 @@ export const toRexNativeConfig = (
     actionName: options.actionName ?? "thought_palette",
     title: spec.title,
     presentation: "native-palette",
-    command: options.command ?? harness.config.cliCommand ?? ["thought-harness"],
+    command: options.command ?? harness.config.cliCommand ?? ["effect-thought"],
     playbooks: harness.playbooks().map((p) => ({
       id: p.id,
       title: p.title,

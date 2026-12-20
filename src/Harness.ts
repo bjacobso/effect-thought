@@ -92,6 +92,19 @@ export interface HarnessShape {
     decision: Triage.ConcreteDecision,
   ) => Effect.Effect<HarnessOutcome, HarnessError>;
   readonly focusThread: (threadId: string) => Effect.Effect<Thread.Thread, HarnessError>;
+  readonly captureThread: (
+    threadId: string,
+    options?: { readonly trim?: boolean },
+  ) => Effect.Effect<{ readonly thread: Thread.Thread; readonly output: string }, HarnessError>;
+  readonly sendToThread: (
+    threadId: string,
+    text: string,
+    options?: { readonly enter?: boolean; readonly focus?: boolean },
+  ) => Effect.Effect<Thread.Thread, HarnessError>;
+  readonly setThreadStatus: (
+    threadId: string,
+    status: Thread.ThreadStatus,
+  ) => Effect.Effect<Thread.Thread, HarnessError>;
   readonly archiveThread: (threadId: string) => Effect.Effect<Thread.Thread, HarnessError>;
   readonly compileRexConfig: (overrides?: RexConfig.RexConfig) => RexConfig.RexConfig;
   readonly installRexConfig: (options?: {
@@ -484,6 +497,78 @@ export const make = (
             });
           }
           return found;
+        }),
+
+      captureThread: (threadId, options) =>
+        Effect.gen(function* () {
+          const found =
+            (yield* threadStore.get(threadId)) ?? (yield* threadStore.findBySlug(threadId));
+          if (!found) {
+            return yield* Effect.fail(
+              new ThreadStoreError({ message: `Thread not found: ${threadId}`, threadId }),
+            );
+          }
+          if (!found.rex.blockId) {
+            return { thread: found, output: "" };
+          }
+          const output = yield* rex.capture(found.rex.blockId, {
+            ...(found.rex.sessionId !== undefined ? { session: found.rex.sessionId } : {}),
+            ...(found.rex.host !== undefined ? { host: found.rex.host } : {}),
+            trim: options?.trim ?? true,
+          });
+          return { thread: found, output };
+        }),
+
+      sendToThread: (threadId, text, options) =>
+        Effect.gen(function* () {
+          const found =
+            (yield* threadStore.get(threadId)) ?? (yield* threadStore.findBySlug(threadId));
+          if (!found) {
+            return yield* Effect.fail(
+              new ThreadStoreError({ message: `Thread not found: ${threadId}`, threadId }),
+            );
+          }
+          const wokeOrb = yield* orbProvider.wake(found.orb);
+          if (found.rex.blockId) {
+            if (options?.focus) {
+              yield* rex.focus(found.rex.blockId, {
+                ...(found.rex.sessionId !== undefined ? { session: found.rex.sessionId } : {}),
+                ...(found.rex.host !== undefined ? { host: found.rex.host } : {}),
+              });
+            }
+            yield* rex.send(found.rex.blockId, text, {
+              ...(found.rex.sessionId !== undefined ? { session: found.rex.sessionId } : {}),
+              ...(found.rex.host !== undefined ? { host: found.rex.host } : {}),
+              enter: options?.enter ?? true,
+            });
+          }
+          return yield* threadStore.save({
+            ...found,
+            orb: wokeOrb,
+            status: "active",
+            events: [...found.events, Thread.makeEvent("agent", `Sent input to thread: ${text}`)],
+          });
+        }),
+
+      setThreadStatus: (threadId, status) =>
+        Effect.gen(function* () {
+          const found =
+            (yield* threadStore.get(threadId)) ?? (yield* threadStore.findBySlug(threadId));
+          if (!found) {
+            return yield* Effect.fail(
+              new ThreadStoreError({ message: `Thread not found: ${threadId}`, threadId }),
+            );
+          }
+          const orb =
+            status === "archived" || status === "done" || status === "idle"
+              ? yield* orbProvider.sleep(found.orb)
+              : yield* orbProvider.wake(found.orb);
+          return yield* threadStore.save({
+            ...found,
+            orb,
+            status,
+            events: [...found.events, Thread.makeEvent("status", `Status changed to ${status}`)],
+          });
         }),
 
       archiveThread: (threadId) =>

@@ -73,11 +73,47 @@ const LiveLayer = Layer.mergeAll(
 await Effect.runPromise(program.pipe(Effect.provide(LiveLayer)));
 ```
 
+## Quick-Open Dashboard TUI
+
+`effect-thought` ships with a built-in CLI binary (`thought` / `effect-thought`) that opens a unified terminal dashboard with:
+- **New Prompt** composer at the top (live triage preview + `/playbook`, `@thread`, `#tag` autocomplete)
+- **Threads Overview** right below (status indicators, playbook/agent/orb metadata, live counts)
+- **Per-Thread Quick Actions** — direct hotkeys (`[f]` Focus in Rex, `[a]` Attach prompt, `[k]` Fork, `[p]` Peek captured Rex output, `[t]` Run tests, `[d]` Done, `[x]` Archive) plus a `.` / `Space` Quick Actions Palette and extensible `extraThreadActions` via `Tui.threadAction(...)`.
+
+```bash
+pnpm tui:demo            # Launch interactive dashboard seeded with sample threads
+pnpm tui                 # Launch interactive dashboard (auto-detects live Rex)
+thought --open-rex       # Pop open the dashboard inside a new Rex floating pane
+thought --print-lua      # Print generated Rex init.lua configuration
+thought --install-rex    # Write & validate ~/.config/rex/init.lua
+```
+
+### Custom Per-Thread Quick Actions
+
+```ts
+const openTests = Tui.threadAction({
+  id: "run-tests",
+  key: "t",
+  label: "Tests",
+  description: "Run pnpm test inside this thread's Rex pane",
+  run: ({ thread, harness }) =>
+    Effect.map(harness.sendToThread(thread.id, "pnpm test", { enter: true }), () => ({
+      _tag: "Notice" as const,
+      message: `Sent pnpm test to @${thread.slug}`,
+    })),
+});
+
+const prompt = Tui.definePrompt({
+  title: "Thought Harness",
+  extraThreadActions: [openTests],
+});
+```
+
 ## Try the Runnable Example
 
 ```bash
 pnpm build
 pnpm demo:lua   # Print the generated Rex init.lua configuration
 pnpm demo:dry   # Run a one-shot thought triage & playbook execution
-pnpm demo       # Launch the interactive custom prompt-input TUI
+pnpm demo       # Launch the interactive example TUI
 ```

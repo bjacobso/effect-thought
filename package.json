@@ -22,6 +22,10 @@
     "type": "git",
     "url": "git+https://github.com/bjacobso/effect-thought.git"
   },
+  "bin": {
+    "effect-thought": "./dist/cli.js",
+    "thought": "./dist/cli.js"
+  },
   "files": [
     "dist",
     "LICENSE",
@@ -92,6 +96,8 @@
     "lint": "oxlint --deny-warnings src test examples",
     "lint:fix": "pnpm lint --fix",
     "check": "turbo run typecheck lint format:check test",
+    "tui": "pnpm build && node dist/cli.js",
+    "tui:demo": "pnpm build && node dist/cli.js --demo",
     "demo": "pnpm build && node examples/thought-harness/cli.mjs",
     "demo:lua": "pnpm build && node examples/thought-harness/cli.mjs --print-lua",
     "demo:dry": "pnpm build && node examples/thought-harness/cli.mjs --submit \"fix the flaky oauth login redirect #auth\""
