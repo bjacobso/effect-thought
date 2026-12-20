@@ -3,8 +3,8 @@ import { promisify } from "node:util";
 import { Effect } from "effect";
 import * as Agent from "./Agent.js";
 import { PlaybookError } from "./Errors.js";
+import * as Multiplexer from "./Multiplexer.js";
 import * as Orb from "./Orb.js";
-import * as Rex from "./Rex.js";
 import type { RexIcon } from "./RexConfig.js";
 import * as RexLayout from "./RexLayout.js";
 import type * as Thought from "./Thought.js";
@@ -25,9 +25,13 @@ export interface StepContext {
   readonly orb: Orb.Orb;
   readonly playbook: Playbook;
   readonly blocks: Record<string, string>;
+  readonly panes: Record<string, string>;
   readonly sessionId?: string;
   readonly windowId?: string;
   readonly primaryBlockId?: string;
+  readonly workspaceId?: string;
+  readonly tabId?: string;
+  readonly primaryPaneId?: string;
   readonly params: Record<string, unknown>;
 }
 
@@ -71,7 +75,11 @@ export type PlaybookStep =
       readonly name: string;
       readonly run: (
         ctx: StepContext,
-      ) => Effect.Effect<Partial<StepContext> | void, PlaybookError, Rex.Rex | Orb.OrbProvider>;
+      ) => Effect.Effect<
+        Partial<StepContext> | void,
+        PlaybookError,
+        Multiplexer.Multiplexer | Orb.OrbProvider
+      >;
     };
 
 export interface Playbook {
@@ -168,7 +176,11 @@ export const effectStep = (
   name: string,
   run: (
     ctx: StepContext,
-  ) => Effect.Effect<Partial<StepContext> | void, PlaybookError, Rex.Rex | Orb.OrbProvider>,
+  ) => Effect.Effect<
+    Partial<StepContext> | void,
+    PlaybookError,
+    Multiplexer.Multiplexer | Orb.OrbProvider
+  >,
 ): PlaybookStep => ({
   _tag: "EffectStep",
   name,
@@ -178,9 +190,13 @@ export const effectStep = (
 const resolveValue = <T>(val: T | ((ctx: StepContext) => T), ctx: StepContext): T =>
   typeof val === "function" ? (val as (ctx: StepContext) => T)(ctx) : val;
 
-const resolveBlockId = (ctx: StepContext, label?: string): string | undefined => {
-  if (label && ctx.blocks[label]) return ctx.blocks[label];
-  return ctx.primaryBlockId ?? ctx.thread.rex.blockId;
+const resolvePaneId = (ctx: StepContext, label?: string): string | undefined => {
+  if (label && (ctx.panes[label] ?? ctx.blocks[label])) {
+    return ctx.panes[label] ?? ctx.blocks[label];
+  }
+  return (
+    ctx.primaryPaneId ?? ctx.primaryBlockId ?? ctx.thread.mux?.paneId ?? ctx.thread.rex.blockId
+  );
 };
 
 export interface ExecutePlaybookInput {
@@ -192,15 +208,15 @@ export interface ExecutePlaybookInput {
 }
 
 /**
- * Execute a `Playbook`'s step pipeline against `Rex` and `OrbProvider`,
- * returning the updated `Thread` with live Rex coordinates and step trace.
+ * Execute a `Playbook`'s step pipeline against the pluggable `Multiplexer` and `OrbProvider`,
+ * returning the updated `Thread` with live multiplexer coordinates and step trace.
  */
 export const execute = (
   playbook: Playbook,
   input: ExecutePlaybookInput,
-): Effect.Effect<PlaybookRunResult, PlaybookError, Rex.Rex | Orb.OrbProvider> =>
+): Effect.Effect<PlaybookRunResult, PlaybookError, Multiplexer.Multiplexer | Orb.OrbProvider> =>
   Effect.gen(function* () {
-    const rex = yield* Rex.Rex;
+    const mux = yield* Multiplexer.Multiplexer;
     const steps =
       input.mode === "attach" && playbook.onAttach
         ? playbook.onAttach
@@ -215,18 +231,23 @@ export const execute = (
             ]
           : playbook.steps;
 
+    const initialWorkspaceId = input.thread.mux?.workspaceId ?? input.thread.rex.sessionId;
+    const initialTabId = input.thread.mux?.tabId ?? input.thread.rex.windowId;
+    const initialPaneId = input.thread.mux?.paneId ?? input.thread.rex.blockId;
+
     let ctx: StepContext = {
       thought: input.thought,
       thread: input.thread,
       orb: input.orb,
       playbook,
       blocks: {},
-      ...(input.thread.rex.sessionId !== undefined
-        ? { sessionId: input.thread.rex.sessionId }
+      panes: {},
+      ...(initialWorkspaceId !== undefined
+        ? { sessionId: initialWorkspaceId, workspaceId: initialWorkspaceId }
         : {}),
-      ...(input.thread.rex.windowId !== undefined ? { windowId: input.thread.rex.windowId } : {}),
-      ...(input.thread.rex.blockId !== undefined
-        ? { primaryBlockId: input.thread.rex.blockId }
+      ...(initialTabId !== undefined ? { windowId: initialTabId, tabId: initialTabId } : {}),
+      ...(initialPaneId !== undefined
+        ? { primaryBlockId: initialPaneId, primaryPaneId: initialPaneId }
         : {}),
       params: { ...input.params },
     };
@@ -235,7 +256,7 @@ export const execute = (
 
     for (const step of steps) {
       const start = Date.now();
-      const mapRexErr = (err: unknown) =>
+      const mapMuxErr = (err: unknown) =>
         new PlaybookError({
           message: `Playbook "${playbook.id}" step "${step.name}" failed: ${String(err)}`,
           playbookId: playbook.id,
@@ -253,110 +274,124 @@ export const execute = (
 
           if (step.mode === "session") {
             const firstLeaf = leafNodes[0];
-            const session = yield* Effect.mapError(
-              rex.newSession({
+            const workspace = yield* Effect.mapError(
+              mux.createWorkspace({
                 name: title,
                 cwd: firstLeaf?.cwd ?? ctx.orb.cwd,
                 ...(firstLeaf?.command !== undefined ? { command: firstLeaf.command } : {}),
                 ...hostOpts,
               }),
-              mapRexErr,
+              mapMuxErr,
             );
-            const firstBlock = session.blocks[0];
-            const nextBlocks = { ...ctx.blocks };
-            if (firstBlock) {
-              if (firstLeaf?.label) nextBlocks[firstLeaf.label] = firstBlock.id;
-              nextBlocks["primary"] = firstBlock.id;
+            const firstPane = workspace.panes[0];
+            const nextPanes: Record<string, string> = { ...ctx.panes };
+            if (firstPane) {
+              if (firstLeaf?.label) nextPanes[firstLeaf.label] = firstPane.id;
+              nextPanes["primary"] = firstPane.id;
             }
-            // Spawn any additional panes from the layout as splits inside the new session
             for (let i = 1; i < leafNodes.length; i++) {
               const leaf = leafNodes[i]!;
-              const splitBlock = yield* Effect.mapError(
-                rex.split({
-                  session: session.id,
-                  ...(firstBlock ? { blockId: firstBlock.id } : {}),
+              const splitPane = yield* Effect.mapError(
+                mux.splitPane({
+                  workspace: workspace.id,
+                  ...(firstPane ? { paneId: firstPane.id } : {}),
                   direction: i === 1 ? "right" : "below",
+                  ...(leaf.label !== undefined ? { label: leaf.label } : {}),
                   cwd: leaf.cwd ?? ctx.orb.cwd,
                   ...(leaf.command !== undefined ? { command: leaf.command } : {}),
                   ...hostOpts,
                 }),
-                mapRexErr,
+                mapMuxErr,
               );
-              if (leaf.label) nextBlocks[leaf.label] = splitBlock.id;
+              if (leaf.label) nextPanes[leaf.label] = splitPane.id;
             }
             ctx = {
               ...ctx,
-              sessionId: session.id,
-              ...(session.activeWindowId !== undefined ? { windowId: session.activeWindowId } : {}),
-              ...(firstBlock ? { primaryBlockId: firstBlock.id } : {}),
-              blocks: nextBlocks,
+              sessionId: workspace.id,
+              workspaceId: workspace.id,
+              ...(workspace.activeTabId !== undefined
+                ? { windowId: workspace.activeTabId, tabId: workspace.activeTabId }
+                : {}),
+              ...(firstPane ? { primaryBlockId: firstPane.id, primaryPaneId: firstPane.id } : {}),
+              blocks: nextPanes,
+              panes: nextPanes,
             };
           } else if (step.mode === "window") {
-            const win = yield* Effect.mapError(
-              rex.newWindow({
-                ...(ctx.sessionId !== undefined ? { session: ctx.sessionId } : {}),
+            const tab = yield* Effect.mapError(
+              mux.createTab({
+                ...(ctx.workspaceId !== undefined ? { workspace: ctx.workspaceId } : {}),
                 title,
                 layout,
                 cwd: ctx.orb.cwd,
                 ...hostOpts,
               }),
-              mapRexErr,
+              mapMuxErr,
             );
-            const nextBlocks = { ...ctx.blocks };
-            for (let i = 0; i < win.blockIds.length; i++) {
-              const bid = win.blockIds[i]!;
+            const nextPanes: Record<string, string> = { ...ctx.panes };
+            for (let i = 0; i < tab.paneIds.length; i++) {
+              const pid = tab.paneIds[i]!;
               const label = leafNodes[i]?.label;
-              if (label) nextBlocks[label] = bid;
+              if (label) nextPanes[label] = pid;
             }
-            const primary = win.focusedBlockId ?? win.blockIds[0];
-            if (primary) nextBlocks["primary"] = primary;
+            const primary = tab.focusedPaneId ?? tab.paneIds[0];
+            if (primary) nextPanes["primary"] = primary;
             ctx = {
               ...ctx,
-              sessionId: win.sessionId,
-              windowId: win.id,
-              ...(primary !== undefined ? { primaryBlockId: primary } : {}),
-              blocks: nextBlocks,
+              sessionId: tab.workspaceId,
+              workspaceId: tab.workspaceId,
+              windowId: tab.id,
+              tabId: tab.id,
+              ...(primary !== undefined ? { primaryBlockId: primary, primaryPaneId: primary } : {}),
+              blocks: nextPanes,
+              panes: nextPanes,
             };
           } else if (step.mode === "floating") {
-            const blk = yield* Effect.mapError(
-              rex.newLayer({
-                ...(ctx.sessionId !== undefined ? { session: ctx.sessionId } : {}),
+            const pane = yield* Effect.mapError(
+              mux.createOverlay({
+                ...(ctx.workspaceId !== undefined ? { workspace: ctx.workspaceId } : {}),
                 title,
                 layout,
                 ...hostOpts,
               }),
-              mapRexErr,
+              mapMuxErr,
             );
-            const nextBlocks: Record<string, string> = { ...ctx.blocks, primary: blk.id };
-            if (leafNodes[0]?.label) nextBlocks[leafNodes[0].label] = blk.id;
+            const nextPanes: Record<string, string> = { ...ctx.panes, primary: pane.id };
+            if (leafNodes[0]?.label) nextPanes[leafNodes[0].label] = pane.id;
             ctx = {
               ...ctx,
-              sessionId: blk.sessionId,
-              ...(blk.windowId !== undefined ? { windowId: blk.windowId } : {}),
-              primaryBlockId: blk.id,
-              blocks: nextBlocks,
+              sessionId: pane.workspaceId,
+              workspaceId: pane.workspaceId,
+              ...(pane.tabId !== undefined ? { windowId: pane.tabId, tabId: pane.tabId } : {}),
+              primaryBlockId: pane.id,
+              primaryPaneId: pane.id,
+              blocks: nextPanes,
+              panes: nextPanes,
             };
           } else {
             const firstLeaf = leafNodes[0];
-            const blk = yield* Effect.mapError(
-              rex.split({
-                ...(ctx.sessionId !== undefined ? { session: ctx.sessionId } : {}),
-                ...(ctx.primaryBlockId !== undefined ? { blockId: ctx.primaryBlockId } : {}),
+            const pane = yield* Effect.mapError(
+              mux.splitPane({
+                ...(ctx.workspaceId !== undefined ? { workspace: ctx.workspaceId } : {}),
+                ...(ctx.primaryPaneId !== undefined ? { paneId: ctx.primaryPaneId } : {}),
                 direction: step.splitDirection ?? "right",
+                ...(firstLeaf?.label !== undefined ? { label: firstLeaf.label } : {}),
                 cwd: firstLeaf?.cwd ?? ctx.orb.cwd,
                 ...(firstLeaf?.command !== undefined ? { command: firstLeaf.command } : {}),
                 ...hostOpts,
               }),
-              mapRexErr,
+              mapMuxErr,
             );
-            const nextBlocks: Record<string, string> = { ...ctx.blocks, primary: blk.id };
-            if (firstLeaf?.label) nextBlocks[firstLeaf.label] = blk.id;
+            const nextPanes: Record<string, string> = { ...ctx.panes, primary: pane.id };
+            if (firstLeaf?.label) nextPanes[firstLeaf.label] = pane.id;
             ctx = {
               ...ctx,
-              sessionId: blk.sessionId,
-              ...(blk.windowId !== undefined ? { windowId: blk.windowId } : {}),
-              primaryBlockId: blk.id,
-              blocks: nextBlocks,
+              sessionId: pane.workspaceId,
+              workspaceId: pane.workspaceId,
+              ...(pane.tabId !== undefined ? { windowId: pane.tabId, tabId: pane.tabId } : {}),
+              primaryBlockId: pane.id,
+              primaryPaneId: pane.id,
+              blocks: nextPanes,
+              panes: nextPanes,
             };
           }
           break;
@@ -371,25 +406,25 @@ export const execute = (
             ...(step.resume !== undefined ? { resume: step.resume } : {}),
             env: ctx.orb.env,
           });
-          const targetBlock = resolveBlockId(ctx, step.blockLabel ?? spec.id);
-          if (targetBlock) {
+          const targetPane = resolvePaneId(ctx, step.blockLabel ?? spec.id);
+          if (targetPane) {
             if (invocation.postLaunchInput) {
               yield* Effect.mapError(
-                rex.send(targetBlock, invocation.postLaunchInput, {
-                  ...(ctx.sessionId !== undefined ? { session: ctx.sessionId } : {}),
+                mux.send(targetPane, invocation.postLaunchInput, {
+                  ...(ctx.workspaceId !== undefined ? { workspace: ctx.workspaceId } : {}),
                   ...(ctx.orb.host !== undefined ? { host: ctx.orb.host } : {}),
                   enter: true,
                 }),
-                mapRexErr,
+                mapMuxErr,
               );
             } else if (invocation.initialInput) {
               yield* Effect.mapError(
-                rex.send(targetBlock, invocation.initialInput.trimEnd(), {
-                  ...(ctx.sessionId !== undefined ? { session: ctx.sessionId } : {}),
+                mux.send(targetPane, invocation.initialInput.trimEnd(), {
+                  ...(ctx.workspaceId !== undefined ? { workspace: ctx.workspaceId } : {}),
                   ...(ctx.orb.host !== undefined ? { host: ctx.orb.host } : {}),
                   enter: true,
                 }),
-                mapRexErr,
+                mapMuxErr,
               );
             }
           }
@@ -397,17 +432,17 @@ export const execute = (
         }
 
         case "SendToBlock": {
-          const targetBlock = resolveBlockId(ctx, step.blockLabel);
-          if (targetBlock) {
+          const targetPane = resolvePaneId(ctx, step.blockLabel);
+          if (targetPane) {
             const text = resolveValue(step.text, ctx);
             if (text.length > 0) {
               yield* Effect.mapError(
-                rex.send(targetBlock, text, {
-                  ...(ctx.sessionId !== undefined ? { session: ctx.sessionId } : {}),
+                mux.send(targetPane, text, {
+                  ...(ctx.workspaceId !== undefined ? { workspace: ctx.workspaceId } : {}),
                   ...(ctx.orb.host !== undefined ? { host: ctx.orb.host } : {}),
                   enter: step.enter ?? true,
                 }),
-                mapRexErr,
+                mapMuxErr,
               );
             }
           }
@@ -415,14 +450,14 @@ export const execute = (
         }
 
         case "FocusBlock": {
-          const target = resolveBlockId(ctx, step.blockLabel) ?? ctx.windowId ?? ctx.sessionId;
+          const target = resolvePaneId(ctx, step.blockLabel) ?? ctx.tabId ?? ctx.workspaceId;
           if (target) {
             yield* Effect.mapError(
-              rex.focus(target, {
-                ...(ctx.sessionId !== undefined ? { session: ctx.sessionId } : {}),
+              mux.focus(target, {
+                ...(ctx.workspaceId !== undefined ? { workspace: ctx.workspaceId } : {}),
                 ...(ctx.orb.host !== undefined ? { host: ctx.orb.host } : {}),
               }),
-              mapRexErr,
+              mapMuxErr,
             );
           }
           break;
@@ -432,7 +467,7 @@ export const execute = (
           const [cmd, ...args] = step.command;
           yield* Effect.tryPromise({
             try: () => execFileAsync(cmd, args, { cwd: step.cwd ?? ctx.orb.cwd }),
-            catch: mapRexErr,
+            catch: mapMuxErr,
           });
           break;
         }
@@ -455,7 +490,7 @@ export const execute = (
 
     const updatedOrb: Orb.Orb = {
       ...ctx.orb,
-      ...(ctx.sessionId !== undefined ? { rexSessionId: ctx.sessionId } : {}),
+      ...(ctx.workspaceId !== undefined ? { rexSessionId: ctx.workspaceId } : {}),
       lastActiveAt: new Date().toISOString(),
     };
 
@@ -464,11 +499,18 @@ export const execute = (
       orb: updatedOrb,
       playbook: playbook.id,
       ...(playbook.defaultAgent ? { agent: playbook.defaultAgent.id } : {}),
+      mux: {
+        backend: mux.backend,
+        ...(ctx.workspaceId !== undefined ? { workspaceId: ctx.workspaceId } : {}),
+        ...(ctx.tabId !== undefined ? { tabId: ctx.tabId } : {}),
+        ...(ctx.primaryPaneId !== undefined ? { paneId: ctx.primaryPaneId } : {}),
+        ...(updatedOrb.host !== undefined ? { host: updatedOrb.host } : {}),
+      },
       rex: {
         ...ctx.thread.rex,
-        ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
-        ...(ctx.windowId !== undefined ? { windowId: ctx.windowId } : {}),
-        ...(ctx.primaryBlockId !== undefined ? { blockId: ctx.primaryBlockId } : {}),
+        ...(ctx.workspaceId !== undefined ? { sessionId: ctx.workspaceId } : {}),
+        ...(ctx.tabId !== undefined ? { windowId: ctx.tabId } : {}),
+        ...(ctx.primaryPaneId !== undefined ? { blockId: ctx.primaryPaneId } : {}),
         ...(updatedOrb.host !== undefined ? { host: updatedOrb.host } : {}),
       },
       events: [
@@ -480,8 +522,9 @@ export const execute = (
             thoughtId: input.thought.id,
             data: {
               playbookId: playbook.id,
+              backend: mux.backend,
               steps: trace.map((t) => t.name),
-              blocks: ctx.blocks,
+              blocks: ctx.panes,
             },
           },
         ),
@@ -492,7 +535,7 @@ export const execute = (
     return {
       thread: updatedThread,
       orb: updatedOrb,
-      blocks: ctx.blocks,
+      blocks: ctx.panes,
       trace,
     };
   });

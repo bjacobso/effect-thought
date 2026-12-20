@@ -5,9 +5,9 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import * as Agent from "../src/Agent.js";
 import * as Harness from "../src/Harness.js";
+import * as Multiplexer from "../src/Multiplexer.js";
 import * as Orb from "../src/Orb.js";
 import * as Playbook from "../src/Playbook.js";
-import * as Rex from "../src/Rex.js";
 import * as RexConfig from "../src/RexConfig.js";
 import * as Thread from "../src/Thread.js";
 import * as Triage from "../src/Triage.js";
@@ -16,12 +16,12 @@ const makeTestHarness = (
   extraPlaybooks: readonly Playbook.Playbook[] = [],
   options: { readonly triager?: Triage.TriagerShape } = {},
 ) => {
-  const rexHandle = Rex.makeMemoryRex();
+  const muxHandle = Multiplexer.makeMemoryMux("rex");
   const baseLayer = Layer.mergeAll(
     options.triager ? Triage.layer(options.triager) : Triage.heuristic(),
     Thread.memory(),
     Orb.memory,
-    Rex.layer(rexHandle.service),
+    Multiplexer.layer(muxHandle.service),
   );
 
   const playbooks: [Playbook.Playbook, ...Playbook.Playbook[]] = [
@@ -38,12 +38,12 @@ const makeTestHarness = (
     cliCommand: ["node", "cli.mjs"],
   }).pipe(Effect.provide(baseLayer));
 
-  return { harnessEff, rexHandle };
+  return { harnessEff, muxHandle };
 };
 
 describe("Harness end-to-end lifecycle", () => {
   it("starts a new thread + orb + Rex layout, then routes a follow-up thought into it", async () => {
-    const { harnessEff, rexHandle } = makeTestHarness();
+    const { harnessEff, muxHandle } = makeTestHarness();
     const harness = await Effect.runPromise(harnessEff);
 
     // 1. Capture an initial bug thought -> heuristic picks debug-triage playbook
@@ -70,7 +70,7 @@ describe("Harness end-to-end lifecycle", () => {
 
     expect(second.thread.id).toBe(first.thread.id);
     const agentBlockId = first.thread.rex.blockId!;
-    const captured = await Effect.runPromise(rexHandle.service.capture(agentBlockId));
+    const captured = await Effect.runPromise(muxHandle.service.capture(agentBlockId));
     expect(captured).toContain("check oauth redirect cookie expiry");
   });
 
@@ -145,7 +145,7 @@ describe("Harness end-to-end lifecycle", () => {
     const storePath = path.join(dir, "threads.json");
     try {
       const storeLayer = Thread.jsonFile(storePath);
-      const env = Layer.mergeAll(Triage.heuristic(), storeLayer, Orb.memory, Rex.memory());
+      const env = Layer.mergeAll(Triage.heuristic(), storeLayer, Orb.memory, Multiplexer.memory());
       const harness = await Effect.runPromise(
         Harness.make({
           name: "File Harness",

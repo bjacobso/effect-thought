@@ -14,9 +14,10 @@ Inspired by the **Amp Orbs** model (isolated execution environments + persistent
 | `Triage` | Pluggable `Triager` service (`heuristic`, external CLI `command`, custom LLM `custom`, `chain`, `withConfidenceFloor`) returning `RouteToThread`, `StartNewThread`, `ForkThread`, `RunPlaybook`, `Clarify`, or `Defer`. |
 | `Playbook` | Typed "then does xyz" workflows (`openLayout`, `launchAgent`, `sendToBlock`, `focusBlock`, `runShell`, `effectStep`) plus presets (`agentWorkspace`, `debugTriage`, `quickAsk`). |
 | `Agent` | Pluggable coding agent specs (`claude`, `codex`, `amp`, `opencode`, `shell`, `custom`) with resume rules & prompt delivery modes. |
-| `RexLayout` | Typed layout DSL compiling to `rex.layout.*` Lua and Rex control API JSON. |
-| `RexConfig` | Typed `init.lua` compiler for keybindings, modes, hosts, resume rules, custom actions, `rex.session.new_layer` floating launchers, and `rex.ui.input`/`rex.ui.pick`. |
-| `Rex` | Effect `Rex` service (`Rex.cli` for live `rex` CLI/API/event streams + `Rex.memory` full simulator for tests). |
+| `Multiplexer` | Pluggable terminal multiplexer service with built-in adapters for **Rex** (`Multiplexer.rex`), **Herdr** (`Multiplexer.herdr`), **tmux** (`Multiplexer.tmux`), in-memory simulator (`Multiplexer.memory`), and `Multiplexer.custom` for any other multiplexer. |
+| `RexLayout` | Typed layout DSL compiling to `rex.layout.*` Lua, Rex control API JSON, or recursive splits on Herdr / tmux. |
+| `RexConfig` | Typed Rex `init.lua` compiler for keybindings, modes, hosts, resume rules, custom actions, `rex.session.new_layer` floating launchers, and `rex.ui.input`/`rex.ui.pick`. |
+| `Rex` | Direct low-level `Rex` service (`Rex.cli` + `Rex.memory`), liftable into `Multiplexer` via `Multiplexer.fromRexService`. |
 | `Harness` | Ties triage, threads, orbs, playbooks, and Rex config compilation into one composable `Harness` service. |
 | `Tui` | Zero-dependency Effect-native MVU prompt-input TUI builder with live triage preview, `/@/#` autocomplete, clarification picker, custom widgets/keys, raw TTY renderer (`Tui.terminal`), test driver (`Tui.memory`), and native Rex palette bridge (`Tui.toRexNativeConfig`). |
 
@@ -27,9 +28,9 @@ import { Effect, Layer } from "effect";
 import {
   Agent,
   Harness,
+  Multiplexer,
   Orb,
   Playbook,
-  Rex,
   RexConfig,
   Thread,
   Triage,
@@ -66,7 +67,7 @@ const LiveLayer = Layer.mergeAll(
   Triage.heuristic(),
   Thread.jsonFile(".thought/threads.json"),
   Orb.worktree(),
-  Rex.cli(),
+  Multiplexer.herdr(), // or Multiplexer.rex(), Multiplexer.tmux(), Multiplexer.custom(...)
   Tui.terminal,
 );
 
@@ -81,11 +82,14 @@ await Effect.runPromise(program.pipe(Effect.provide(LiveLayer)));
 - **Per-Thread Quick Actions** — direct hotkeys (`[f]` Focus in Rex, `[a]` Attach prompt, `[k]` Fork, `[p]` Peek captured Rex output, `[t]` Run tests, `[d]` Done, `[x]` Archive) plus a `.` / `Space` Quick Actions Palette and extensible `extraThreadActions` via `Tui.threadAction(...)`.
 
 ```bash
-pnpm tui:demo            # Launch interactive dashboard seeded with sample threads
-pnpm tui                 # Launch interactive dashboard (auto-detects live Rex)
-thought --open-rex       # Pop open the dashboard inside a new Rex floating pane
-thought --print-lua      # Print generated Rex init.lua configuration
-thought --install-rex    # Write & validate ~/.config/rex/init.lua
+pnpm tui:demo                      # Launch interactive dashboard seeded with sample threads
+pnpm tui                           # Launch interactive dashboard (auto-detects Herdr / Rex / tmux)
+thought --mux herdr                # Explicitly target Herdr
+thought --mux rex                  # Explicitly target Rex
+thought --mux tmux                 # Explicitly target tmux
+thought --open-mux                 # Pop open the dashboard inside the active multiplexer
+thought --print-lua                # Print generated Rex init.lua configuration
+thought --install-rex              # Write & validate ~/.config/rex/init.lua
 ```
 
 ### Custom Per-Thread Quick Actions

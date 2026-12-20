@@ -19,6 +19,17 @@ export const RexBinding = Schema.Struct({
 });
 export type RexBinding = typeof RexBinding.Type;
 
+export const MuxBinding = Schema.Struct({
+  backend: Schema.NonEmptyString,
+  workspaceId: Schema.optionalKey(Schema.String),
+  workspaceName: Schema.optionalKey(Schema.String),
+  tabId: Schema.optionalKey(Schema.String),
+  tabName: Schema.optionalKey(Schema.String),
+  paneId: Schema.optionalKey(Schema.String),
+  host: Schema.optionalKey(Schema.String),
+});
+export type MuxBinding = typeof MuxBinding.Type;
+
 export const ThreadEvent = Schema.Struct({
   id: Schema.NonEmptyString,
   kind: Schema.Literals(["thought", "triage", "playbook", "agent", "note", "status", "fork"]),
@@ -45,6 +56,7 @@ export const Thread = Schema.Struct({
   playbook: Schema.optionalKey(Schema.String),
   agent: Schema.optionalKey(Schema.String),
   parentThreadId: Schema.optionalKey(Schema.String),
+  mux: Schema.optionalKey(MuxBinding),
   rex: RexBinding,
   events: Schema.Array(ThreadEvent),
   createdAt: Schema.String,
@@ -72,6 +84,7 @@ export interface CreateThreadInput {
   readonly playbook?: string;
   readonly agent?: string;
   readonly parentThreadId?: string;
+  readonly mux?: MuxBinding;
   readonly rex?: RexBinding;
   readonly events?: readonly ThreadEvent[];
   readonly metadata?: Record<string, unknown>;
@@ -97,6 +110,7 @@ export const make = (input: CreateThreadInput): Thread => {
     ...(input.playbook !== undefined ? { playbook: input.playbook } : {}),
     ...(input.agent !== undefined ? { agent: input.agent } : {}),
     ...(input.parentThreadId !== undefined ? { parentThreadId: input.parentThreadId } : {}),
+    ...(input.mux !== undefined ? { mux: { ...input.mux } } : {}),
     rex: { ...input.rex },
     events: [...(input.events ?? [])],
     createdAt: now,

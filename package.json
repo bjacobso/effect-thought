@@ -50,6 +50,10 @@
       "types": "./dist/Harness.d.ts",
       "import": "./dist/Harness.js"
     },
+    "./Multiplexer": {
+      "types": "./dist/Multiplexer.d.ts",
+      "import": "./dist/Multiplexer.js"
+    },
     "./Orb": {
       "types": "./dist/Orb.d.ts",
       "import": "./dist/Orb.js"

@@ -1,6 +1,7 @@
 export * as Agent from "./Agent.js";
 export * as Errors from "./Errors.js";
 export * as Harness from "./Harness.js";
+export * as Multiplexer from "./Multiplexer.js";
 export * as Orb from "./Orb.js";
 export * as Playbook from "./Playbook.js";
 export * as Rex from "./Rex.js";

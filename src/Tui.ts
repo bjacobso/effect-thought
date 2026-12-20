@@ -225,11 +225,11 @@ export const defaultThreadActions: readonly ThreadQuickAction[] = [
     id: "focus",
     key: "f",
     label: "Focus",
-    description: "Jump to this thread's Rex session / pane",
+    description: "Jump to this thread's terminal multiplexer pane",
     run: ({ thread, harness }) =>
       Effect.map(harness.focusThread(thread.id), () => ({
         _tag: "Notice" as const,
-        message: `Focused @${thread.slug} in Rex`,
+        message: `Focused @${thread.slug} in ${thread.mux?.backend ?? harness.backend}`,
         close: true,
       })),
   }),
@@ -261,16 +261,19 @@ export const defaultThreadActions: readonly ThreadQuickAction[] = [
     id: "peek",
     key: "p",
     label: "Peek",
-    description: "Capture live terminal output from this thread's Rex pane",
+    description: "Capture live terminal output from this thread's pane",
     run: ({ thread, harness }) =>
-      Effect.map(harness.captureThread(thread.id, { trim: true }), ({ output }) => ({
-        _tag: "Peek" as const,
-        title: `@${thread.slug}${thread.rex.blockId ? ` (${thread.rex.blockId})` : ""}`,
-        content:
-          output.length > 0
-            ? output
-            : `(no terminal output captured yet — last event: ${thread.events[thread.events.length - 1]?.summary ?? thread.summary})`,
-      })),
+      Effect.map(harness.captureThread(thread.id, { trim: true }), ({ output }) => {
+        const paneId = thread.mux?.paneId ?? thread.rex.blockId;
+        return {
+          _tag: "Peek" as const,
+          title: `@${thread.slug}${paneId ? ` (${paneId})` : ""}`,
+          content:
+            output.length > 0
+              ? output
+              : `(no terminal output captured yet — last event: ${thread.events[thread.events.length - 1]?.summary ?? thread.summary})`,
+        };
+      }),
   }),
   threadAction({
     id: "done",
@@ -1065,9 +1068,11 @@ const renderThreadOverviewLines = (
     if (isSelected) {
       const actions = actionsForThread(spec, t);
       if (focused) {
+        const muxBackend = t.mux?.backend ?? (t.rex.blockId ? "rex" : undefined);
+        const muxPane = t.mux?.paneId ?? t.rex.blockId;
         const coords = [
           t.orb.branch ? `branch:${t.orb.branch}` : undefined,
-          t.rex.blockId ? `rex:${t.rex.blockId}` : undefined,
+          muxPane ? `${muxBackend ?? "mux"}:${muxPane}` : undefined,
           `${t.events.length} event${t.events.length === 1 ? "" : "s"}`,
         ]
           .filter(Boolean)

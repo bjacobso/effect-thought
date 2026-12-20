@@ -2,9 +2,9 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import * as Agent from "../src/Agent.js";
 import * as Harness from "../src/Harness.js";
+import * as Multiplexer from "../src/Multiplexer.js";
 import * as Orb from "../src/Orb.js";
 import * as Playbook from "../src/Playbook.js";
-import * as Rex from "../src/Rex.js";
 import * as Thread from "../src/Thread.js";
 import * as Triage from "../src/Triage.js";
 import * as Tui from "../src/Tui.js";
@@ -18,7 +18,9 @@ const buildHarness = () =>
       Playbook.presets.quickAsk({ id: "quick-ask", agent: Agent.amp }),
     ],
   }).pipe(
-    Effect.provide(Layer.mergeAll(Triage.heuristic(), Thread.memory(), Orb.memory, Rex.memory())),
+    Effect.provide(
+      Layer.mergeAll(Triage.heuristic(), Thread.memory(), Orb.memory, Multiplexer.memory()),
+    ),
   );
 
 describe("Tui builder & headless MVU engine", () => {

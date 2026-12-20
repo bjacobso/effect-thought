@@ -39,6 +39,15 @@ export class RexError extends Data.TaggedError("RexError")<{
   readonly cause?: unknown;
 }> {}
 
+export class MuxError extends Data.TaggedError("MuxError")<{
+  readonly message: string;
+  readonly backend: string;
+  readonly command?: readonly string[];
+  readonly exitCode?: number;
+  readonly stderr?: string;
+  readonly cause?: unknown;
+}> {}
+
 export class TuiError extends Data.TaggedError("TuiError")<{
   readonly message: string;
   readonly cause?: unknown;
@@ -51,4 +60,5 @@ export type HarnessError =
   | OrbError
   | PlaybookError
   | RexError
+  | MuxError
   | TuiError;

@@ -2,6 +2,7 @@ import { Context, Effect, Layer } from "effect";
 import type * as Agent from "./Agent.js";
 import type { HarnessError } from "./Errors.js";
 import { PlaybookError, ThreadStoreError } from "./Errors.js";
+import * as Multiplexer from "./Multiplexer.js";
 import * as Orb from "./Orb.js";
 import * as Playbook from "./Playbook.js";
 import * as Rex from "./Rex.js";
@@ -75,6 +76,7 @@ export interface PreviewResult {
 
 export interface HarnessShape {
   readonly config: HarnessConfig;
+  readonly backend: string;
   readonly playbooks: () => readonly Playbook.Playbook[];
   readonly threads: (
     filter?: Thread.ThreadFilter,
@@ -130,20 +132,20 @@ const toPlaybookSummary = (p: Playbook.Playbook): Triage.PlaybookSummary => ({
 
 /**
  * Construct a live `HarnessShape` capturing its required Effect services
- * (`Triager`, `ThreadStore`, `OrbProvider`, `Rex`).
+ * (`Triager`, `ThreadStore`, `OrbProvider`, and pluggable `Multiplexer`).
  */
 export const make = (
   config: HarnessConfig,
 ): Effect.Effect<
   HarnessShape,
   never,
-  Triage.Triager | Thread.ThreadStore | Orb.OrbProvider | Rex.Rex
+  Triage.Triager | Thread.ThreadStore | Orb.OrbProvider | Multiplexer.Multiplexer
 > =>
   Effect.gen(function* () {
     const triager = yield* Triage.Triager;
     const threadStore = yield* Thread.ThreadStore;
     const orbProvider = yield* Orb.OrbProvider;
-    const rex = yield* Rex.Rex;
+    const mux = yield* Multiplexer.Multiplexer;
 
     const defaultPlaybookId = config.defaultPlaybook ?? config.playbooks[0].id;
     const playbookMap = new Map<string, Playbook.Playbook>(config.playbooks.map((p) => [p.id, p]));
@@ -156,10 +158,10 @@ export const make = (
     };
 
     const providePlaybookEnv = <A, E>(
-      eff: Effect.Effect<A, E, Rex.Rex | Orb.OrbProvider>,
+      eff: Effect.Effect<A, E, Multiplexer.Multiplexer | Orb.OrbProvider>,
     ): Effect.Effect<A, E> =>
       eff.pipe(
-        Effect.provideService(Rex.Rex, rex),
+        Effect.provideService(Multiplexer.Multiplexer, mux),
         Effect.provideService(Orb.OrbProvider, orbProvider),
       );
 
@@ -440,6 +442,7 @@ export const make = (
 
     const shape: HarnessShape = {
       config,
+      backend: mux.backend,
       playbooks: () => config.playbooks,
       threads: (filter) => threadStore.list(filter),
 
@@ -489,11 +492,18 @@ export const make = (
               new ThreadStoreError({ message: `Thread not found: ${threadId}`, threadId }),
             );
           }
-          const target = found.rex.blockId ?? found.rex.windowId ?? found.rex.sessionId;
+          const workspace = found.mux?.workspaceId ?? found.rex.sessionId;
+          const host = found.mux?.host ?? found.rex.host;
+          const target =
+            found.mux?.paneId ??
+            found.rex.blockId ??
+            found.mux?.tabId ??
+            found.rex.windowId ??
+            workspace;
           if (target) {
-            yield* rex.focus(target, {
-              ...(found.rex.sessionId !== undefined ? { session: found.rex.sessionId } : {}),
-              ...(found.rex.host !== undefined ? { host: found.rex.host } : {}),
+            yield* mux.focus(target, {
+              ...(workspace !== undefined ? { workspace } : {}),
+              ...(host !== undefined ? { host } : {}),
             });
           }
           return found;
@@ -508,12 +518,15 @@ export const make = (
               new ThreadStoreError({ message: `Thread not found: ${threadId}`, threadId }),
             );
           }
-          if (!found.rex.blockId) {
+          const paneId = found.mux?.paneId ?? found.rex.blockId;
+          if (!paneId) {
             return { thread: found, output: "" };
           }
-          const output = yield* rex.capture(found.rex.blockId, {
-            ...(found.rex.sessionId !== undefined ? { session: found.rex.sessionId } : {}),
-            ...(found.rex.host !== undefined ? { host: found.rex.host } : {}),
+          const workspace = found.mux?.workspaceId ?? found.rex.sessionId;
+          const host = found.mux?.host ?? found.rex.host;
+          const output = yield* mux.capture(paneId, {
+            ...(workspace !== undefined ? { workspace } : {}),
+            ...(host !== undefined ? { host } : {}),
             trim: options?.trim ?? true,
           });
           return { thread: found, output };
@@ -529,16 +542,19 @@ export const make = (
             );
           }
           const wokeOrb = yield* orbProvider.wake(found.orb);
-          if (found.rex.blockId) {
+          const paneId = found.mux?.paneId ?? found.rex.blockId;
+          if (paneId) {
+            const workspace = found.mux?.workspaceId ?? found.rex.sessionId;
+            const host = found.mux?.host ?? found.rex.host;
             if (options?.focus) {
-              yield* rex.focus(found.rex.blockId, {
-                ...(found.rex.sessionId !== undefined ? { session: found.rex.sessionId } : {}),
-                ...(found.rex.host !== undefined ? { host: found.rex.host } : {}),
+              yield* mux.focus(paneId, {
+                ...(workspace !== undefined ? { workspace } : {}),
+                ...(host !== undefined ? { host } : {}),
               });
             }
-            yield* rex.send(found.rex.blockId, text, {
-              ...(found.rex.sessionId !== undefined ? { session: found.rex.sessionId } : {}),
-              ...(found.rex.host !== undefined ? { host: found.rex.host } : {}),
+            yield* mux.send(paneId, text, {
+              ...(workspace !== undefined ? { workspace } : {}),
+              ...(host !== undefined ? { host } : {}),
               enter: options?.enter ?? true,
             });
           }
@@ -598,13 +614,18 @@ export const make = (
         Effect.gen(function* () {
           const compiled = compileRexConfig(options.overrides);
           const written = yield* RexConfig.writeFile(compiled, options.path);
+          const rexCli = Rex.makeCliRex();
           let checked = false;
           if (options.check ?? true) {
-            const res = yield* rex.configCheck(written.path);
+            const res = yield* rexCli.configCheck(written.path);
             checked = res.ok;
           }
           if (options.reload) {
-            yield* rex.configReload();
+            if (mux.backend === "rex" && mux.reloadConfig) {
+              yield* mux.reloadConfig();
+            } else {
+              yield* rexCli.configReload();
+            }
           }
           return { path: written.path, lua: written.lua, checked };
         }),

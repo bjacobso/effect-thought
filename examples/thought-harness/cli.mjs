@@ -4,9 +4,9 @@ import { Effect, Layer } from "effect";
 import {
   Agent,
   Harness,
+  Multiplexer,
   Orb,
   Playbook,
-  Rex,
   RexConfig,
   Thread,
   Triage,
@@ -72,7 +72,7 @@ const runtimeLayer = Layer.mergeAll(
   Triage.heuristic(),
   Thread.jsonFile(storeFile),
   Orb.local(),
-  liveRex ? Rex.cli() : Rex.memory(),
+  liveRex ? Multiplexer.rex() : Multiplexer.memory(),
   Tui.terminal,
 );
 
